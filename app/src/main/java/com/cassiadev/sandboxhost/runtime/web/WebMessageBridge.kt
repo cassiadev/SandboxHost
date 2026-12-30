@@ -1,0 +1,191 @@
+package com.cassiadev.sandboxhost.runtime.web
+
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+
+internal data class ParsedBridgeRequest(
+    val requestId: String,
+    val action: String,
+    val payloadJson: String,
+)
+
+internal object WebBridgeMessageParser {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun parse(rawMessage: String?): ParsedBridgeRequest? {
+        if (rawMessage.isNullOrBlank()) return null
+
+        val root = try {
+            json.parseToJsonElement(rawMessage).jsonObject
+        } catch (_: Exception) {
+            return null
+        }
+
+        val requestId = (root["requestId"] as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.contentOrNull
+            ?.trim()
+            .orEmpty()
+        val action = (root["action"] as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.contentOrNull
+            ?.trim()
+            .orEmpty()
+
+        if (requestId.isEmpty() || action.isEmpty()) return null
+
+        val payloadJson = when (val payloadElement = root["payload"]) {
+            null -> "{}"
+            is JsonPrimitive -> {
+                if (payloadElement.isString) payloadElement.content else return null
+            }
+            is JsonObject -> json.encodeToString(JsonElement.serializer(), payloadElement)
+            else -> return null
+        }
+
+        return ParsedBridgeRequest(
+            requestId = requestId,
+            action = action,
+            payloadJson = payloadJson,
+        )
+    }
+
+    fun invalidMessageErrorJson(message: String): String {
+        val envelope = buildJsonObject {
+            put("requestId", "")
+            put("ok", false)
+            putJsonObject("error") {
+                put("code", "INVALID_BRIDGE_MESSAGE")
+                put("message", message)
+            }
+        }
+        return json.encodeToString(JsonObject.serializer(), envelope)
+    }
+}
+
+/**
+ * Safe WebView message bridge built strictly on [WebViewCompat.addWebMessageListener]
+ * (never `@JavascriptInterface`).
+ *
+ * Accepts messages only when `isMainFrame == true` and `sourceOrigin` exactly matches
+ * the mini-app's virtual origin `https://{appId}.sandboxhost.local`.
+ * Always clears [pendingReplies] on detach/remount/disposal.
+ */
+class WebMessageBridge(
+    private val appId: String,
+    private val onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
+    private val onSecurityEventBlocked: (target: String) -> Unit,
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+) {
+    private val allowedOrigin: String = SandboxPolicy.allowedOrigin(appId)
+    private val pendingReplies = ConcurrentHashMap<String, JavaScriptReplyProxy>()
+
+    private val messageListener =
+        WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, replyProxy ->
+            if (!isMainFrame) {
+                postToMain { onSecurityEventBlocked("bridge:non-main-frame:$sourceOrigin") }
+                return@WebMessageListener
+            }
+
+            if (!sourceOrigin.toString().equals(allowedOrigin, ignoreCase = true)) {
+                postToMain { onSecurityEventBlocked("bridge:origin-mismatch:$sourceOrigin") }
+                return@WebMessageListener
+            }
+
+            val parsed = WebBridgeMessageParser.parse(message.data)
+            if (parsed == null) {
+                safePostReply(
+                    replyProxy,
+                    WebBridgeMessageParser.invalidMessageErrorJson(
+                        "Bridge message must be JSON containing non-blank 'requestId' and 'action'",
+                    ),
+                )
+                return@WebMessageListener
+            }
+
+            if (pendingReplies.size >= MAX_PENDING_REPLIES && !pendingReplies.containsKey(parsed.requestId)) {
+                safePostReply(
+                    replyProxy,
+                    WebBridgeMessageParser.invalidMessageErrorJson(
+                        "Too many pending bridge requests",
+                    ),
+                )
+                return@WebMessageListener
+            }
+
+            pendingReplies[parsed.requestId] = replyProxy
+            postToMain {
+                onCapabilityRequested(parsed.requestId, parsed.action, parsed.payloadJson)
+            }
+        }
+
+    fun attach(webView: WebView): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            return false
+        }
+        WebViewCompat.addWebMessageListener(
+            webView,
+            BRIDGE_NAME,
+            setOf(allowedOrigin),
+            messageListener,
+        )
+        return true
+    }
+
+    fun deliverReply(requestId: String, jsonResult: String) {
+        val replyProxy = pendingReplies.remove(requestId) ?: return
+        postToMain {
+            safePostReply(replyProxy, jsonResult)
+        }
+    }
+
+    fun clearPendingReplies() {
+        pendingReplies.clear()
+    }
+
+    fun detach(webView: WebView?) {
+        pendingReplies.clear()
+        if (webView != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            try {
+                WebViewCompat.removeWebMessageListener(webView, BRIDGE_NAME)
+            } catch (_: Throwable) {
+                // WebView may already be destroyed or detached.
+            }
+        }
+    }
+
+    private fun safePostReply(replyProxy: JavaScriptReplyProxy, jsonResult: String) {
+        try {
+            replyProxy.postMessage(jsonResult)
+        } catch (_: Throwable) {
+            // Renderer may have terminated before the reply could be delivered.
+        }
+    }
+
+    private fun postToMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    companion object {
+        const val BRIDGE_NAME = "SandboxHostBridge"
+        private const val MAX_PENDING_REPLIES = 128
+    }
+}
