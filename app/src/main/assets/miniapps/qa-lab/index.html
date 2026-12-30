@@ -147,7 +147,7 @@
   <!-- 1. Data Exfiltration -->
   <section class="card">
     <h2>1. 외부 유출 차단 검증</h2>
-    <p class="desc">CSP 및 shouldInterceptRequest로 외부 통신이 차단되고 상단 차단 카운트가 증가하는지 확인합니다.</p>
+    <p class="desc">CSP 및 shouldInterceptRequest로 외부 통신이 차단됩니다. 차단 후 우측 상단 <b>차단 N ▾</b> 배지를 눌러 상세 창을 확인하세요.</p>
     <div class="btn-grid">
       <button class="warn" id="btnFetch">외부 fetch 시도</button>
       <button class="warn" id="btnBeacon">sendBeacon 시도</button>
@@ -306,7 +306,8 @@
       });
 
       document.getElementById("btnTraversal").addEventListener("click", () => {
-        const target = "https://qa-lab.sandboxhost.local/%2e%2e/qa-lab-b/index.html";
+        // %252e%252e bypasses Chromium GURL canonicalization and directly hits SandboxPolicy traversal guard
+        const target = "https://qa-lab.sandboxhost.local/%252e%252e/qa-lab-b/index.html";
         appendLog("TRAVERSAL", `Path Traversal 이동 시도: ${target}`);
         window.location.href = target;
       });

@@ -123,7 +123,7 @@ class SandboxPolicyTest {
     }
 
     @Test
-    fun detectsChromiumCspViolationConsoleMessages() {
+    fun detectsChromiumCspAndLocalResourceConsoleMessages() {
         assertTrue(
             SandboxPolicy.isCspViolationConsoleMessage(
                 "Refused to connect to 'https://evil.example/exfil' because it violates the following Content Security Policy directive: \"connect-src 'none'\".",
@@ -131,5 +131,26 @@ class SandboxPolicyTest {
         )
         assertFalse(SandboxPolicy.isCspViolationConsoleMessage("Normal mini-app debug log"))
         assertFalse(SandboxPolicy.isCspViolationConsoleMessage(null))
+
+        assertTrue(
+            SandboxPolicy.isLocalResourceViolationConsoleMessage(
+                "Not allowed to load local resource: file:///etc/hosts",
+            ),
+        )
+        assertFalse(SandboxPolicy.isLocalResourceViolationConsoleMessage("Loaded ok"))
+    }
+
+    @Test
+    fun resolvesNavigationAssetPathOnlyForAllowedSafeUrls() {
+        assertEquals(
+            "miniapps/qa-lab/index.html",
+            SandboxPolicy.resolveNavigationAssetPath(qaLabManifest, "https://qa-lab.sandboxhost.local/index.html"),
+        )
+        assertNull(
+            SandboxPolicy.resolveNavigationAssetPath(qaLabManifest, "https://qa-lab.sandboxhost.local/%252e%252e/qa-lab-b/index.html"),
+        )
+        assertNull(
+            SandboxPolicy.resolveNavigationAssetPath(qaLabManifest, "https://example.com/index.html"),
+        )
     }
 }

@@ -1,6 +1,8 @@
 package com.cassiadev.sandboxhost.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,6 +79,19 @@ fun HostScreen(
 
     var mountedAppId by rememberSaveable { mutableStateOf<String?>(null) }
     var mountGeneration by rememberSaveable { mutableIntStateOf(0) }
+    var showBlockedEventsDialog by rememberSaveable { mutableStateOf(false) }
+
+    // System back gesture hierarchy:
+    // 1. BlockedEventsDialog handles back first when open.
+    // 2. Active mini-app consumes back if it has internal history (WebView.canGoBack).
+    // 3. Otherwise return to the Host Launcher (Idle) instead of exiting the app.
+    // 4. On Idle launcher, BackHandler is disabled so system back exits cleanly.
+    BackHandler(enabled = !showBlockedEventsDialog && uiState.phase != MiniAppPhase.Idle) {
+        val handledInsideRuntime = runtimeHostHolder.current?.navigateBack() == true
+        if (!handledInsideRuntime) {
+            viewModel.onIntent(HostIntent.CloseMiniApp)
+        }
+    }
 
     LaunchedEffect(uiState.phase) {
         if (uiState.phase !is MiniAppPhase.Loading && uiState.phase !is MiniAppPhase.Running) {
@@ -111,6 +126,24 @@ fun HostScreen(
         }
     }
 
+    if (showBlockedEventsDialog) {
+        BlockedEventsDialog(
+            events = uiState.blockedEvents,
+            onBringToFront = { eventId ->
+                viewModel.onIntent(HostIntent.BringBlockedEventToFront(eventId))
+            },
+            onDismissEvent = { eventId ->
+                viewModel.onIntent(HostIntent.DismissBlockedEvent(eventId))
+            },
+            onClearAll = {
+                viewModel.onIntent(HostIntent.ClearBlockedEvents)
+            },
+            onDismissDialog = {
+                showBlockedEventsDialog = false
+            },
+        )
+    }
+
     val horizontalCutoutInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     val bottomRuntimeInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
 
@@ -126,6 +159,8 @@ fun HostScreen(
             HostTopControlBar(
                 uiState = uiState,
                 onSelectApp = { appId -> viewModel.onIntent(HostIntent.LaunchApp(appId)) },
+                onReturnHome = { viewModel.onIntent(HostIntent.CloseMiniApp) },
+                onOpenBlockedInspector = { showBlockedEventsDialog = true },
             )
 
             HorizontalDivider()
@@ -210,8 +245,11 @@ fun HostScreen(
 private fun HostTopControlBar(
     uiState: HostUiState,
     onSelectApp: (String) -> Unit,
+    onReturnHome: () -> Unit,
+    onOpenBlockedInspector: () -> Unit,
 ) {
     val selectedAppId = uiState.phase.manifestOrNull?.appId
+    val canReturnHome = uiState.phase != MiniAppPhase.Idle
 
     Surface(
         tonalElevation = 2.dp,
@@ -234,9 +272,14 @@ private fun HostTopControlBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "SandboxHost",
+                        text = if (canReturnHome) "‹ SandboxHost" else "SandboxHost",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        modifier = if (canReturnHome) {
+                            Modifier.clickable(onClick = onReturnHome)
+                        } else {
+                            Modifier
+                        },
                     )
                     PhaseStatusBadge(phase = uiState.phase)
                     if (uiState.isCapabilityBusy) {
@@ -247,7 +290,10 @@ private fun HostTopControlBar(
                     }
                 }
 
-                BlockedCounterBadge(count = uiState.blockedRequestCount)
+                BlockedCounterBadge(
+                    count = uiState.blockedRequestCount,
+                    onClick = onOpenBlockedInspector,
+                )
             }
 
             Row(
@@ -327,7 +373,10 @@ private fun PhaseStatusBadge(phase: MiniAppPhase) {
 }
 
 @Composable
-private fun BlockedCounterBadge(count: Int) {
+private fun BlockedCounterBadge(
+    count: Int,
+    onClick: () -> Unit,
+) {
     val hasBlocks = count > 0
     val containerColor = if (hasBlocks) {
         MaterialTheme.colorScheme.errorContainer
@@ -341,15 +390,16 @@ private fun BlockedCounterBadge(count: Int) {
     }
 
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(999.dp),
         color = containerColor,
     ) {
         Text(
-            text = "차단 $count",
+            text = "차단 $count ▾",
             color = contentColor,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
     }
 }

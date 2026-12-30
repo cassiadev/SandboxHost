@@ -98,10 +98,18 @@ object SandboxPolicy {
      * as well as same-origin path traversal URLs.
      */
     fun shouldAllowNavigation(manifest: MiniAppManifest, urlString: String): Boolean {
-        if (!isAllowedRequestUrl(manifest.appId, urlString)) return false
-        val uri = parseUri(urlString) ?: return false
+        return resolveNavigationAssetPath(manifest, urlString) != null
+    }
+
+    /**
+     * Resolves a top-level navigation [urlString] to a confined asset path if and only if
+     * it stays on the mini-app's virtual HTTPS origin and passes path traversal validation.
+     */
+    fun resolveNavigationAssetPath(manifest: MiniAppManifest, urlString: String): String? {
+        if (!isAllowedRequestUrl(manifest.appId, urlString)) return null
+        val uri = parseUri(urlString) ?: return null
         val rawPath = uri.rawPath.orEmpty()
-        return resolveAssetPath(manifest, rawPath) != null
+        return resolveAssetPath(manifest, rawPath)
     }
 
     fun securityResponseHeaders(): Map<String, String> = mapOf(
@@ -145,6 +153,11 @@ object SandboxPolicy {
         if (message.isNullOrBlank()) return false
         return message.contains("Content Security Policy", ignoreCase = true) &&
             message.contains("Refused to", ignoreCase = true)
+    }
+
+    fun isLocalResourceViolationConsoleMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        return message.contains("Not allowed to load local resource", ignoreCase = true)
     }
 
     private fun normalizeEntryPoint(entryPoint: String): String {

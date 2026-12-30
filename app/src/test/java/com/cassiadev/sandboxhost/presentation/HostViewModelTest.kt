@@ -10,6 +10,7 @@ import com.cassiadev.sandboxhost.capability.MediaStoreSaver
 import com.cassiadev.sandboxhost.contract.HostEffect
 import com.cassiadev.sandboxhost.contract.HostIntent
 import com.cassiadev.sandboxhost.contract.MiniAppPhase
+import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.model.RuntimeType
 import com.cassiadev.sandboxhost.registry.BuiltInMiniAppRegistry
@@ -106,15 +107,63 @@ class HostViewModelTest {
     }
 
     @Test
-    fun securityEventBlockedAccumulatesBlockedRequestCount() = runTest(testDispatcher) {
+    fun securityEventBlockedAccumulatesCategorizedEventsAndSupportsStackManagement() = runTest(testDispatcher) {
         viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
         viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
 
-        viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/exfil"))
-        viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/beacon"))
-        viewModel.onIntent(HostIntent.SecurityEventBlocked("intent://hack"))
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("csp:Refused to connect to 'https://example.com/exfil'"))
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("nav:intent://settings#Intent;end"))
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("path-traversal:https://qa-lab.sandboxhost.local/%252e%252e/qa-lab-b/index.html"))
 
-        assertEquals(3, viewModel.uiState.value.blockedRequestCount)
+        val stateAfterBlocks = viewModel.uiState.value
+        assertEquals(3, stateAfterBlocks.blockedRequestCount)
+        assertEquals(3, stateAfterBlocks.blockedEvents.size)
+        // Newest blocked event sits at front (index 0)
+        assertEquals(SecurityBlockCategory.PATH_TRAVERSAL, stateAfterBlocks.blockedEvents[0].category)
+        assertEquals(SecurityBlockCategory.SCHEME_OR_NAVIGATION, stateAfterBlocks.blockedEvents[1].category)
+        assertEquals(SecurityBlockCategory.CSP_POLICY, stateAfterBlocks.blockedEvents[2].category)
+
+        val oldestId = stateAfterBlocks.blockedEvents[2].id
+        viewModel.onIntent(HostIntent.BringBlockedEventToFront(oldestId))
+        assertEquals(oldestId, viewModel.uiState.value.blockedEvents.first().id)
+
+        viewModel.onIntent(HostIntent.DismissBlockedEvent(oldestId))
+        assertEquals(2, viewModel.uiState.value.blockedRequestCount)
+        assertEquals(2, viewModel.uiState.value.blockedEvents.size)
+        assertTrue(viewModel.uiState.value.blockedEvents.none { it.id == oldestId })
+
+        viewModel.onIntent(HostIntent.ClearBlockedEvents)
+        assertEquals(0, viewModel.uiState.value.blockedRequestCount)
+        assertTrue(viewModel.uiState.value.blockedEvents.isEmpty())
+    }
+
+    @Test
+    fun closeMiniAppReturnsToIdleLauncherAndCancelsInFlightCapabilities() = runTest(testDispatcher) {
+        viewModel.effects.test {
+            viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+            assertTrue(awaitItem() is HostEffect.MountRuntime)
+            viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+            viewModel.onIntent(HostIntent.SecurityEventBlocked("nav:https://example.com"))
+            viewModel.onIntent(
+                HostIntent.CapabilityRequested(
+                    requestId = "in-flight-before-back",
+                    action = CapabilityAction.SHOW_TOAST,
+                    payload = """{"message":"should not deliver after exit"}""",
+                ),
+            )
+            assertTrue(viewModel.uiState.value.isCapabilityBusy)
+
+            viewModel.onIntent(HostIntent.CloseMiniApp)
+
+            val state = viewModel.uiState.value
+            assertEquals(MiniAppPhase.Idle, state.phase)
+            assertEquals(0, state.blockedRequestCount)
+            assertTrue(state.blockedEvents.isEmpty())
+            assertFalse(state.isCapabilityBusy)
+
+            advanceUntilIdle()
+            expectNoEvents()
+        }
     }
 
     @Test

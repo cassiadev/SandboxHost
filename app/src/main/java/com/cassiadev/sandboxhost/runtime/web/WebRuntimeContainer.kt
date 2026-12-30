@@ -100,6 +100,16 @@ class WebRuntimeController(
         bridge?.deliverReply(requestId, jsonResult)
     }
 
+    override fun navigateBack(): Boolean {
+        if (disposed || rendererDead) return false
+        val target = webView ?: return false
+        if (target.canGoBack()) {
+            target.goBack()
+            return true
+        }
+        return false
+    }
+
     override fun dispose() {
         if (disposed && webView == null && bridge == null) return
         disposed = true

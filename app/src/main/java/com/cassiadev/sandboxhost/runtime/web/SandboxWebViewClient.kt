@@ -20,13 +20,14 @@ import java.io.IOException
  * WebViewClient enforcing the Phase 1 sandbox boundary:
  * 1. Serves mini-app assets exclusively via [WebViewAssetLoader] on https://{appId}.sandboxhost.local/
  * 2. Blocks every external request and path traversal attempt with HTTP 403 + security event
- * 3. Blocks external navigation and dangerous schemes (`intent://`, `tel:`, `file://`, etc.)
+ * 3. Blocks external navigation, dangerous schemes (`intent://`, `tel:`, `file://`), and missing/escaped
+ *    same-origin navigation targets so the user is never stranded on ERR_HTTP_RESPONSE_CODE_FAILURE
  * 4. Applies strict CSP headers on every intercepted response
  * 5. Handles renderer process termination gracefully so the host process survives
  */
 class SandboxWebViewClient(
     private val manifest: MiniAppManifest,
-    assetManager: AssetManager,
+    private val assetManager: AssetManager,
     private val onRuntimeReady: (appId: String) -> Unit,
     private val onSecurityEventBlocked: (target: String) -> Unit,
     private val onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
@@ -72,11 +73,27 @@ class SandboxWebViewClient(
         request: WebResourceRequest,
     ): Boolean {
         val urlString = request.url.toString()
-        if (SandboxPolicy.shouldAllowNavigation(manifest, urlString)) {
-            return false
+        if (!SandboxPolicy.isAllowedRequestUrl(manifest.appId, urlString)) {
+            postToMain { onSecurityEventBlocked("nav:$urlString") }
+            return true
         }
-        postToMain { onSecurityEventBlocked(urlString) }
-        return true
+
+        val resolvedAssetPath = SandboxPolicy.resolveNavigationAssetPath(manifest, urlString)
+        if (resolvedAssetPath == null) {
+            postToMain { onSecurityEventBlocked("path-traversal:$urlString") }
+            return true
+        }
+
+        if (!assetExists(resolvedAssetPath)) {
+            // Prevents Chromium's GURL-collapsed traversal (e.g. /%2e%2e/other-app/index.html ->
+            // /other-app/index.html) from stranding the user on ERR_HTTP_RESPONSE_CODE_FAILURE.
+            postToMain {
+                onSecurityEventBlocked("path-traversal:$urlString (not found in ${manifest.appId} assets)")
+            }
+            return true
+        }
+
+        return false
     }
 
     override fun onPageFinished(view: WebView, url: String?) {
@@ -104,6 +121,14 @@ class SandboxWebViewClient(
         postToMain { onRuntimeTerminated(reason) }
         // Return true so the host application process survives renderer death.
         return true
+    }
+
+    private fun assetExists(assetPath: String): Boolean {
+        return try {
+            assetManager.open(assetPath).use { true }
+        } catch (_: IOException) {
+            false
+        }
     }
 
     private fun postToMain(block: () -> Unit) {
@@ -167,9 +192,9 @@ class SandboxWebViewClient(
 }
 
 /**
- * Observes Chromium Blink CSP violation console errors so Layer 1 (CSP) blocks of
- * `fetch`, `navigator.sendBeacon`, and external `<img>` are also surfaced to the host
- * security counter even before requests reach [SandboxWebViewClient.shouldInterceptRequest].
+ * Observes Chromium Blink security console errors so Layer 1 blocks (CSP violations on
+ * `fetch`, `navigator.sendBeacon`, external `<img>`, and local `file://` resource blocks)
+ * are surfaced to the host security counter and Blocked Events Inspector.
  */
 class SandboxWebChromeClient(
     private val onSecurityEventBlocked: (target: String) -> Unit,
@@ -177,16 +202,22 @@ class SandboxWebChromeClient(
 ) : WebChromeClient() {
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-        if (
-            consoleMessage != null &&
+        if (consoleMessage == null) return false
+        val message = consoleMessage.message()
+        val securityTarget = when {
             consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR &&
-            SandboxPolicy.isCspViolationConsoleMessage(consoleMessage.message())
-        ) {
-            val target = "csp:${consoleMessage.message()}"
+                SandboxPolicy.isCspViolationConsoleMessage(message) -> "csp:$message"
+
+            SandboxPolicy.isLocalResourceViolationConsoleMessage(message) -> "local-resource:$message"
+
+            else -> null
+        }
+
+        if (securityTarget != null) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                onSecurityEventBlocked(target)
+                onSecurityEventBlocked(securityTarget)
             } else {
-                mainHandler.post { onSecurityEventBlocked(target) }
+                mainHandler.post { onSecurityEventBlocked(securityTarget) }
             }
         }
         return false

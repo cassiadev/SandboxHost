@@ -3,10 +3,12 @@ package com.cassiadev.sandboxhost.presentation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cassiadev.sandboxhost.capability.CapabilityDispatcher
+import com.cassiadev.sandboxhost.contract.BlockedSecurityEvent
 import com.cassiadev.sandboxhost.contract.HostEffect
 import com.cassiadev.sandboxhost.contract.HostIntent
 import com.cassiadev.sandboxhost.contract.HostUiState
 import com.cassiadev.sandboxhost.contract.MiniAppPhase
+import com.cassiadev.sandboxhost.contract.SecurityEventClassifier
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.model.RuntimeType
@@ -35,6 +37,8 @@ internal data class HostReduction(
 
 internal object HostReducer {
 
+    private const val MAX_RETAINED_BLOCKED_EVENTS = 50
+
     fun reduceLaunchApp(
         state: HostUiState,
         appId: String,
@@ -52,6 +56,7 @@ internal object HostReducer {
                 state = state.copy(
                     phase = MiniAppPhase.Loading(manifest),
                     blockedRequestCount = 0,
+                    blockedEvents = emptyList(),
                     isCapabilityBusy = false,
                 ),
                 effects = listOf(HostEffect.MountRuntime(manifest)),
@@ -62,12 +67,30 @@ internal object HostReducer {
                 state = state.copy(
                     phase = MiniAppPhase.UnsupportedRuntime(manifest),
                     blockedRequestCount = 0,
+                    blockedEvents = emptyList(),
                     isCapabilityBusy = false,
                 ),
                 effects = emptyList(),
                 invalidateSession = true,
             )
         }
+    }
+
+    fun reduceCloseMiniApp(
+        state: HostUiState,
+    ): HostReduction {
+        if (state.phase == MiniAppPhase.Idle) {
+            return HostReduction(state = state)
+        }
+        return HostReduction(
+            state = state.copy(
+                phase = MiniAppPhase.Idle,
+                blockedRequestCount = 0,
+                blockedEvents = emptyList(),
+                isCapabilityBusy = false,
+            ),
+            invalidateSession = true,
+        )
     }
 
     fun reduceRuntimeReady(
@@ -85,9 +108,50 @@ internal object HostReducer {
 
     fun reduceSecurityEventBlocked(
         state: HostUiState,
+        event: BlockedSecurityEvent,
+    ): HostReduction {
+        val updatedEvents = (listOf(event) + state.blockedEvents).take(MAX_RETAINED_BLOCKED_EVENTS)
+        return HostReduction(
+            state = state.copy(
+                blockedRequestCount = updatedEvents.size,
+                blockedEvents = updatedEvents,
+            ),
+        )
+    }
+
+    fun reduceDismissBlockedEvent(
+        state: HostUiState,
+        eventId: Long,
+    ): HostReduction {
+        val remaining = state.blockedEvents.filterNot { it.id == eventId }
+        return HostReduction(
+            state = state.copy(
+                blockedRequestCount = remaining.size,
+                blockedEvents = remaining,
+            ),
+        )
+    }
+
+    fun reduceBringBlockedEventToFront(
+        state: HostUiState,
+        eventId: Long,
+    ): HostReduction {
+        val target = state.blockedEvents.firstOrNull { it.id == eventId }
+            ?: return HostReduction(state = state)
+        val reordered = listOf(target) + state.blockedEvents.filterNot { it.id == eventId }
+        return HostReduction(
+            state = state.copy(blockedEvents = reordered),
+        )
+    }
+
+    fun reduceClearBlockedEvents(
+        state: HostUiState,
     ): HostReduction {
         return HostReduction(
-            state = state.copy(blockedRequestCount = state.blockedRequestCount + 1),
+            state = state.copy(
+                blockedRequestCount = 0,
+                blockedEvents = emptyList(),
+            ),
         )
     }
 
@@ -138,6 +202,7 @@ class HostViewModel(
     private val registry: MiniAppRegistry,
     private val capabilityDispatcher: CapabilityDispatcher,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val clockMillis: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -149,6 +214,7 @@ class HostViewModel(
     val effects: Flow<HostEffect> = _effects.receiveAsFlow()
 
     private var runtimeSessionId: Long = 0L
+    private var nextBlockedEventId: Long = 0L
     private var inFlightCapabilities: Int = 0
     private val activeCapabilityJobs: MutableSet<Job> =
         Collections.synchronizedSet(mutableSetOf())
@@ -163,6 +229,10 @@ class HostViewModel(
                 ),
             )
 
+            HostIntent.CloseMiniApp -> applyReduction(
+                HostReducer.reduceCloseMiniApp(_uiState.value),
+            )
+
             is HostIntent.RuntimeReady -> applyReduction(
                 HostReducer.reduceRuntimeReady(
                     state = _uiState.value,
@@ -170,8 +240,41 @@ class HostViewModel(
                 ),
             )
 
-            is HostIntent.SecurityEventBlocked -> applyReduction(
-                HostReducer.reduceSecurityEventBlocked(_uiState.value),
+            is HostIntent.SecurityEventBlocked -> {
+                nextBlockedEventId += 1L
+                val activeAppId = _uiState.value.phase.manifestOrNull?.appId ?: "host"
+                val event = BlockedSecurityEvent(
+                    id = nextBlockedEventId,
+                    appId = activeAppId,
+                    target = SecurityEventClassifier.cleanTarget(intent.target),
+                    category = intent.category,
+                    detail = intent.detail,
+                    timestampMillis = clockMillis(),
+                )
+                applyReduction(
+                    HostReducer.reduceSecurityEventBlocked(
+                        state = _uiState.value,
+                        event = event,
+                    ),
+                )
+            }
+
+            is HostIntent.DismissBlockedEvent -> applyReduction(
+                HostReducer.reduceDismissBlockedEvent(
+                    state = _uiState.value,
+                    eventId = intent.eventId,
+                ),
+            )
+
+            is HostIntent.BringBlockedEventToFront -> applyReduction(
+                HostReducer.reduceBringBlockedEventToFront(
+                    state = _uiState.value,
+                    eventId = intent.eventId,
+                ),
+            )
+
+            HostIntent.ClearBlockedEvents -> applyReduction(
+                HostReducer.reduceClearBlockedEvents(_uiState.value),
             )
 
             is HostIntent.CapabilityRequested -> handleCapabilityRequested(intent)
