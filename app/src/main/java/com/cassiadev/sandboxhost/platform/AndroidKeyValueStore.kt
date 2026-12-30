@@ -2,6 +2,7 @@ package com.cassiadev.sandboxhost.platform
 
 import android.content.SharedPreferences
 import com.cassiadev.sandboxhost.capability.KeyValueStore
+import java.io.IOException
 
 /**
  * Android [SharedPreferences] adapter for [com.cassiadev.sandboxhost.capability.IsolatedStorage].
@@ -12,7 +13,10 @@ class SharedPreferencesKeyValueStore(
 ) : KeyValueStore {
 
     override fun putString(key: String, value: String) {
-        preferences.edit().putString(key, value).commit()
+        val committed = preferences.edit().putString(key, value).commit()
+        if (!committed) {
+            throw IOException("Failed to persist isolated storage key")
+        }
     }
 
     override fun getString(key: String): String? {
@@ -20,6 +24,9 @@ class SharedPreferencesKeyValueStore(
     }
 
     override fun remove(key: String) {
-        preferences.edit().remove(key).commit()
+        val committed = preferences.edit().remove(key).commit()
+        if (!committed) {
+            throw IOException("Failed to remove isolated storage key")
+        }
     }
 }

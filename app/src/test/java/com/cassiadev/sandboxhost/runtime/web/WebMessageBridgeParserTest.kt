@@ -58,8 +58,41 @@ class WebMessageBridgeParserTest {
     fun buildsStructuredInvalidMessageErrorJson() {
         val raw = WebBridgeMessageParser.invalidMessageErrorJson("Bad format")
         val obj = json.parseToJsonElement(raw).jsonObject
+        assertEquals("", obj["requestId"]!!.jsonPrimitive.content)
         assertFalse(obj["ok"]!!.jsonPrimitive.boolean)
         assertEquals("INVALID_BRIDGE_MESSAGE", obj["error"]!!.jsonObject["code"]!!.jsonPrimitive.content)
         assertEquals("Bad format", obj["error"]!!.jsonObject["message"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun buildsStructuredBridgeErrorJsonPreservingRequestIdAndCode() {
+        val raw = WebBridgeMessageParser.errorJson(
+            requestId = "req-129",
+            code = "TOO_MANY_REQUESTS",
+            message = "Too many pending bridge requests",
+        )
+        val obj = json.parseToJsonElement(raw).jsonObject
+        assertEquals("req-129", obj["requestId"]!!.jsonPrimitive.content)
+        assertFalse(obj["ok"]!!.jsonPrimitive.boolean)
+        assertEquals("TOO_MANY_REQUESTS", obj["error"]!!.jsonObject["code"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun pendingReplyRegistryRejectsDuplicatesAndEnforcesCapacity() {
+        val registry = PendingReplyRegistry<String>(maxPending = 2)
+
+        assertEquals(PendingReplyRegistration.ACCEPTED, registry.register("req-1", "proxy-1"))
+        assertEquals(PendingReplyRegistration.DUPLICATE_REQUEST_ID, registry.register("req-1", "proxy-dup"))
+        assertEquals(PendingReplyRegistration.ACCEPTED, registry.register("req-2", "proxy-2"))
+        assertEquals(PendingReplyRegistration.CAPACITY_EXCEEDED, registry.register("req-3", "proxy-3"))
+        assertEquals(2, registry.size())
+
+        // Original proxy must not have been overwritten by duplicate registration
+        assertEquals("proxy-1", registry.consume("req-1"))
+        assertNull(registry.consume("req-1"))
+        assertEquals(PendingReplyRegistration.ACCEPTED, registry.register("req-3", "proxy-3"))
+
+        registry.clear()
+        assertEquals(0, registry.size())
     }
 }

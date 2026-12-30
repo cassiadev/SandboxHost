@@ -1,5 +1,6 @@
 package com.cassiadev.sandboxhost.capability
 
+import java.io.IOException
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -155,5 +156,43 @@ class CapabilityDispatcherTest {
         val invalidJson = json.parseToJsonElement(invalid.replyJson).jsonObject
         assertFalse(invalidJson["ok"]!!.jsonPrimitive.boolean)
         assertEquals("INVALID_PAYLOAD", invalidJson["error"]!!.jsonObject["code"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun storageSetReturnsStorageErrorWhenUnderlyingStoreFailsOrExceedsBounds() {
+        val failingStore = object : KeyValueStore {
+            override fun putString(key: String, value: String) {
+                throw IOException("Simulated disk commit failure")
+            }
+
+            override fun getString(key: String): String? = null
+            override fun remove(key: String) = Unit
+        }
+        val failingDispatcher = CapabilityDispatcher(
+            isolatedStorage = IsolatedStorage(failingStore),
+            mediaStoreSaver = MediaStoreSaver(FakePendingImageStore()),
+        )
+
+        val ioFailure = failingDispatcher.dispatch(
+            appId = "qa-lab",
+            requestId = "req-io-fail",
+            action = CapabilityAction.STORAGE_SET,
+            payload = """{"key":"secret","value":"v"}""",
+        )
+        val ioFailureJson = json.parseToJsonElement(ioFailure.replyJson).jsonObject
+        assertFalse(ioFailureJson["ok"]!!.jsonPrimitive.boolean)
+        assertEquals("STORAGE_ERROR", ioFailureJson["error"]!!.jsonObject["code"]!!.jsonPrimitive.content)
+
+        val normalDispatcher = createDispatcher()
+        val hugeValue = "x".repeat(IsolatedStorage.MAX_VALUE_LENGTH + 1)
+        val oversized = normalDispatcher.dispatch(
+            appId = "qa-lab",
+            requestId = "req-oversized",
+            action = CapabilityAction.STORAGE_SET,
+            payload = """{"key":"secret","value":"$hugeValue"}""",
+        )
+        val oversizedJson = json.parseToJsonElement(oversized.replyJson).jsonObject
+        assertFalse(oversizedJson["ok"]!!.jsonPrimitive.boolean)
+        assertEquals("STORAGE_ERROR", oversizedJson["error"]!!.jsonObject["code"]!!.jsonPrimitive.content)
     }
 }

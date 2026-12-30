@@ -94,6 +94,34 @@ class MediaStoreSaverTest {
         assertEquals("qa-lab_12345.png", result.displayName)
     }
 
+    @Test
+    fun sanitizesDotfilesAndLeadingPunctuationFilenamesToSafeFallback() {
+        val store = FakePendingImageStore()
+        val saver = MediaStoreSaver(
+            pendingImageStore = store,
+            clockMillis = { 12345L },
+        )
+
+        val unsafeNames = listOf(".", ".png", ".hidden.png", "-leading-dash.png", "_leading_under.png")
+        unsafeNames.forEach { unsafeName ->
+            val result = saver.saveBase64Png(
+                appId = "qa-lab",
+                base64Input = minimalPngBase64,
+                requestedFileName = unsafeName,
+            )
+            assertEquals("Expected fallback for '$unsafeName'", "qa-lab_12345.png", result.displayName)
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsOversizedRawInputBeforeRegexProcessing() {
+        val store = FakePendingImageStore()
+        val saver = MediaStoreSaver(pendingImageStore = store)
+        val oversized = " ".repeat(MediaStoreSaver.MAX_RAW_INPUT_LENGTH + 1)
+
+        saver.saveBase64Png(appId = "qa-lab", base64Input = oversized)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsNonPngPayload() {
         val store = FakePendingImageStore()

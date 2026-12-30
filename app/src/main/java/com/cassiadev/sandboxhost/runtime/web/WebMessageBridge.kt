@@ -2,11 +2,11 @@ package com.cassiadev.sandboxhost.runtime.web
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -22,6 +22,42 @@ internal data class ParsedBridgeRequest(
     val action: String,
     val payloadJson: String,
 )
+
+internal enum class PendingReplyRegistration {
+    ACCEPTED,
+    DUPLICATE_REQUEST_ID,
+    CAPACITY_EXCEEDED,
+}
+
+internal class PendingReplyRegistry<T : Any>(
+    private val maxPending: Int,
+) {
+    private val lock = Any()
+    private val entries = HashMap<String, T>()
+
+    fun register(requestId: String, reply: T): PendingReplyRegistration = synchronized(lock) {
+        if (entries.containsKey(requestId)) {
+            return PendingReplyRegistration.DUPLICATE_REQUEST_ID
+        }
+        if (entries.size >= maxPending) {
+            return PendingReplyRegistration.CAPACITY_EXCEEDED
+        }
+        entries[requestId] = reply
+        PendingReplyRegistration.ACCEPTED
+    }
+
+    fun consume(requestId: String): T? = synchronized(lock) {
+        entries.remove(requestId)
+    }
+
+    fun clear() = synchronized(lock) {
+        entries.clear()
+    }
+
+    fun size(): Int = synchronized(lock) {
+        entries.size
+    }
+}
 
 internal object WebBridgeMessageParser {
     private val json = Json { ignoreUnknownKeys = true }
@@ -64,17 +100,28 @@ internal object WebBridgeMessageParser {
         )
     }
 
-    fun invalidMessageErrorJson(message: String): String {
+    fun errorJson(
+        requestId: String,
+        code: String,
+        message: String,
+    ): String {
         val envelope = buildJsonObject {
-            put("requestId", "")
+            put("requestId", requestId)
             put("ok", false)
             putJsonObject("error") {
-                put("code", "INVALID_BRIDGE_MESSAGE")
+                put("code", code)
                 put("message", message)
             }
         }
         return json.encodeToString(JsonObject.serializer(), envelope)
     }
+
+    fun invalidMessageErrorJson(message: String): String =
+        errorJson(
+            requestId = "",
+            code = "INVALID_BRIDGE_MESSAGE",
+            message = message,
+        )
 }
 
 /**
@@ -92,10 +139,16 @@ class WebMessageBridge(
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
 ) {
     private val allowedOrigin: String = SandboxPolicy.allowedOrigin(appId)
-    private val pendingReplies = ConcurrentHashMap<String, JavaScriptReplyProxy>()
+    private val pendingReplies = PendingReplyRegistry<JavaScriptReplyProxy>(MAX_PENDING_REPLIES)
+    private val callbackToken = Any()
+
+    @Volatile
+    private var detached: Boolean = false
 
     private val messageListener =
         WebViewCompat.WebMessageListener { _, message, sourceOrigin, isMainFrame, replyProxy ->
+            if (detached) return@WebMessageListener
+
             if (!isMainFrame) {
                 postToMain { onSecurityEventBlocked("bridge:non-main-frame:$sourceOrigin") }
                 return@WebMessageListener
@@ -117,23 +170,41 @@ class WebMessageBridge(
                 return@WebMessageListener
             }
 
-            if (pendingReplies.size >= MAX_PENDING_REPLIES && !pendingReplies.containsKey(parsed.requestId)) {
-                safePostReply(
-                    replyProxy,
-                    WebBridgeMessageParser.invalidMessageErrorJson(
-                        "Too many pending bridge requests",
-                    ),
-                )
-                return@WebMessageListener
+            when (pendingReplies.register(parsed.requestId, replyProxy)) {
+                PendingReplyRegistration.DUPLICATE_REQUEST_ID -> {
+                    safePostReply(
+                        replyProxy,
+                        WebBridgeMessageParser.errorJson(
+                            requestId = parsed.requestId,
+                            code = "DUPLICATE_REQUEST_ID",
+                            message = "A bridge request with requestId '${parsed.requestId}' is already in flight",
+                        ),
+                    )
+                    return@WebMessageListener
+                }
+
+                PendingReplyRegistration.CAPACITY_EXCEEDED -> {
+                    safePostReply(
+                        replyProxy,
+                        WebBridgeMessageParser.errorJson(
+                            requestId = parsed.requestId,
+                            code = "TOO_MANY_REQUESTS",
+                            message = "Too many pending bridge requests",
+                        ),
+                    )
+                    return@WebMessageListener
+                }
+
+                PendingReplyRegistration.ACCEPTED -> Unit
             }
 
-            pendingReplies[parsed.requestId] = replyProxy
             postToMain {
                 onCapabilityRequested(parsed.requestId, parsed.action, parsed.payloadJson)
             }
         }
 
     fun attach(webView: WebView): Boolean {
+        detached = false
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             return false
         }
@@ -147,7 +218,8 @@ class WebMessageBridge(
     }
 
     fun deliverReply(requestId: String, jsonResult: String) {
-        val replyProxy = pendingReplies.remove(requestId) ?: return
+        if (detached) return
+        val replyProxy = pendingReplies.consume(requestId) ?: return
         postToMain {
             safePostReply(replyProxy, jsonResult)
         }
@@ -158,7 +230,9 @@ class WebMessageBridge(
     }
 
     fun detach(webView: WebView?) {
+        detached = true
         pendingReplies.clear()
+        mainHandler.removeCallbacksAndMessages(callbackToken)
         if (webView != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             try {
                 WebViewCompat.removeWebMessageListener(webView, BRIDGE_NAME)
@@ -177,15 +251,26 @@ class WebMessageBridge(
     }
 
     private fun postToMain(block: () -> Unit) {
+        if (detached) return
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            block()
+            if (!detached) {
+                block()
+            }
         } else {
-            mainHandler.post(block)
+            mainHandler.postAtTime(
+                {
+                    if (!detached) {
+                        block()
+                    }
+                },
+                callbackToken,
+                SystemClock.uptimeMillis(),
+            )
         }
     }
 
     companion object {
         const val BRIDGE_NAME = "SandboxHostBridge"
-        private const val MAX_PENDING_REPLIES = 128
+        internal const val MAX_PENDING_REPLIES = 128
     }
 }

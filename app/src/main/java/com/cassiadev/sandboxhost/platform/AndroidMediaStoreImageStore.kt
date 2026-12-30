@@ -23,7 +23,8 @@ class AndroidMediaStoreImageStore(
             put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
-        val insertedUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        val collectionUri = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val insertedUri = contentResolver.insert(collectionUri, values)
             ?: throw IOException("Failed to insert pending MediaStore image row")
 
         return AndroidPendingImageEntry(

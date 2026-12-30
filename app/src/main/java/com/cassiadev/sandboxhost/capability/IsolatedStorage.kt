@@ -30,6 +30,9 @@ class IsolatedStorage(
     private val store: KeyValueStore,
 ) {
     fun set(appId: String, key: String, value: String) {
+        require(value.length <= MAX_VALUE_LENGTH) {
+            "Storage value exceeds maximum allowed length ($MAX_VALUE_LENGTH chars)"
+        }
         store.putString(scopedKey(appId, key), value)
     }
 
@@ -49,10 +52,15 @@ class IsolatedStorage(
         require(key.isNotBlank()) {
             "Storage key must not be blank"
         }
+        require(key.length <= MAX_KEY_LENGTH) {
+            "Storage key exceeds maximum allowed length ($MAX_KEY_LENGTH chars)"
+        }
         return "miniapp:$normalizedAppId:$key"
     }
 
     companion object {
+        const val MAX_KEY_LENGTH = 128
+        const val MAX_VALUE_LENGTH = 64 * 1024
         private val VALID_APP_ID_REGEX = Regex("^[a-zA-Z0-9._-]+$")
     }
 }

@@ -81,7 +81,10 @@ class WebRuntimeController(
             onCapabilityRequested = guardedCapabilityRequested,
             onSecurityEventBlocked = guardedSecurityBlocked,
         )
-        messageBridge.attach(createdWebView)
+        val bridgeAttached = messageBridge.attach(createdWebView)
+        if (!bridgeAttached) {
+            guardedSecurityBlocked("bridge:web-message-listener-unsupported")
+        }
 
         val client = SandboxWebViewClient(
             manifest = manifest,

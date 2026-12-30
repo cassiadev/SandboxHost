@@ -44,4 +44,24 @@ class IsolatedStorageTest {
         val storage = IsolatedStorage(InMemoryKeyValueStore())
         storage.set(appId = "qa-lab", key = "   ", value = "value")
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsOversizedKey() {
+        val storage = IsolatedStorage(InMemoryKeyValueStore())
+        storage.set(
+            appId = "qa-lab",
+            key = "k".repeat(IsolatedStorage.MAX_KEY_LENGTH + 1),
+            value = "value",
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsOversizedValue() {
+        val storage = IsolatedStorage(InMemoryKeyValueStore())
+        storage.set(
+            appId = "qa-lab",
+            key = "large_key",
+            value = "v".repeat(IsolatedStorage.MAX_VALUE_LENGTH + 1),
+        )
+    }
 }

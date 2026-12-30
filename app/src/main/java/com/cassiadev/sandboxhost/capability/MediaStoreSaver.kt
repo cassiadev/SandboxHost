@@ -64,6 +64,10 @@ class MediaStoreSaver(
     }
 
     private fun decodeAndValidatePng(rawInput: String): ByteArray {
+        require(rawInput.length <= MAX_RAW_INPUT_LENGTH) {
+            "PNG payload exceeds maximum allowed size ($MAX_PNG_BYTES bytes)"
+        }
+
         val stripped = rawInput.trim()
             .replaceFirst(DATA_URL_PREFIX_REGEX, "")
             .replace(WHITESPACE_REGEX, "")
@@ -116,6 +120,7 @@ class MediaStoreSaver(
         const val RELATIVE_PATH = "Pictures/SandboxHost"
         const val MAX_PNG_BYTES = 10 * 1024 * 1024
         private const val MAX_BASE64_LENGTH = ((MAX_PNG_BYTES + 2) / 3) * 4 + 4
+        internal const val MAX_RAW_INPUT_LENGTH = MAX_BASE64_LENGTH + (MAX_BASE64_LENGTH / 16) + 256
 
         private val PNG_SIGNATURE = byteArrayOf(
             0x89.toByte(),
@@ -129,7 +134,7 @@ class MediaStoreSaver(
         )
         private val DATA_URL_PREFIX_REGEX = Regex("^data:image/png;base64,", RegexOption.IGNORE_CASE)
         private val WHITESPACE_REGEX = Regex("\\s+")
-        private val SAFE_FILENAME_REGEX = Regex("^[a-zA-Z0-9._-]{1,80}$")
+        private val SAFE_FILENAME_REGEX = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$")
         private val NON_FILENAME_CHAR_REGEX = Regex("[^a-zA-Z0-9._-]")
     }
 }
