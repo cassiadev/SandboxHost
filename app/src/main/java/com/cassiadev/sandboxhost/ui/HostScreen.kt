@@ -41,7 +41,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,10 +85,11 @@ fun HostScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val runtimeHostHolder = remember { RuntimeHostHolder() }
-
-    var mountedAppId by rememberSaveable { mutableStateOf<String?>(null) }
-    var mountGeneration by rememberSaveable { mutableIntStateOf(0) }
     var showBlockedEventsDialog by rememberSaveable { mutableStateOf(false) }
+
+    val fallbackWebAppId = remember(uiState.availableApps) {
+        uiState.availableApps.firstOrNull { it.runtimeType == RuntimeType.WEB_HTML }?.appId ?: "qa-lab"
+    }
 
     // System back gesture hierarchy:
     // 1. BlockedEventsDialog handles back first when open.
@@ -103,24 +103,12 @@ fun HostScreen(
         }
     }
 
-    LaunchedEffect(uiState.phase) {
-        if (uiState.phase !is MiniAppPhase.Loading && uiState.phase !is MiniAppPhase.Running) {
-            mountedAppId = null
-        }
-    }
-
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
-                is HostEffect.MountRuntime -> {
-                    mountedAppId = effect.manifest.appId
-                    mountGeneration += 1
-                }
-
-                is HostEffect.RemountRuntime -> {
-                    mountedAppId = effect.manifest.appId
-                    mountGeneration += 1
-                }
+                is HostEffect.MountRuntime,
+                is HostEffect.RemountRuntime,
+                -> Unit // Mounting is driven deterministically by uiState.phase + uiState.runtimeGeneration.
 
                 is HostEffect.DeliverCapabilityReply -> {
                     runtimeHostHolder.current?.deliverCapabilityReply(
@@ -154,8 +142,12 @@ fun HostScreen(
         )
     }
 
-    val horizontalCutoutInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
-    val bottomRuntimeInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
+    val horizontalSystemInsets = WindowInsets.displayCutout
+        .union(WindowInsets.navigationBars)
+        .only(WindowInsetsSides.Horizontal)
+    val bottomRuntimeInsets = WindowInsets.navigationBars
+        .union(WindowInsets.ime)
+        .only(WindowInsetsSides.Bottom)
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -164,7 +156,7 @@ fun HostScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(horizontalCutoutInsets),
+                .windowInsetsPadding(horizontalSystemInsets),
         ) {
             HostTopControlBar(
                 uiState = uiState,
@@ -195,7 +187,7 @@ fun HostScreen(
                         UnsupportedRuntimeView(
                             manifest = phase.manifest,
                             onSwitchToQaLab = {
-                                viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+                                viewModel.onIntent(HostIntent.LaunchApp(fallbackWebAppId))
                             },
                         )
                     }
@@ -219,8 +211,7 @@ fun HostScreen(
                         RuntimeCartridgeHost(
                             manifest = manifest,
                             isLoading = isLoading,
-                            isMounted = mountedAppId == manifest.appId,
-                            mountGeneration = mountGeneration,
+                            mountGeneration = uiState.runtimeGeneration,
                             onRuntimeHostAttached = runtimeHostHolder::attach,
                             onRuntimeHostDetached = runtimeHostHolder::detach,
                             onRuntimeReady = { appId ->
@@ -242,7 +233,7 @@ fun HostScreen(
                                 viewModel.onIntent(HostIntent.RuntimeTerminated(reason))
                             },
                             onSwitchToQaLab = {
-                                viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+                                viewModel.onIntent(HostIntent.LaunchApp(fallbackWebAppId))
                             },
                         )
                     }
@@ -419,7 +410,6 @@ private fun BlockedCounterBadge(
 private fun RuntimeCartridgeHost(
     manifest: MiniAppManifest,
     isLoading: Boolean,
-    isMounted: Boolean,
     mountGeneration: Int,
     onRuntimeHostAttached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeHostDetached: (MiniAppRuntimeHost) -> Unit,
@@ -431,22 +421,26 @@ private fun RuntimeCartridgeHost(
 ) {
     when (manifest.runtimeType) {
         RuntimeType.WEB_HTML -> {
-            Box(modifier = Modifier.fillMaxSize()) {
-                if (isMounted) {
-                    WebRuntimeContainer(
-                        manifest = manifest,
-                        remountGeneration = mountGeneration,
-                        onRuntimeHostAttached = onRuntimeHostAttached,
-                        onRuntimeHostDetached = onRuntimeHostDetached,
-                        onRuntimeReady = onRuntimeReady,
-                        onSecurityEventBlocked = onSecurityEventBlocked,
-                        onCapabilityRequested = onCapabilityRequested,
-                        onRuntimeTerminated = onRuntimeTerminated,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+            // Tracks per-composition WebView page load so rotation reloads still show progress.
+            var isViewLoaded by remember(manifest.appId, mountGeneration) { mutableStateOf(false) }
 
-                if (isLoading || !isMounted) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                WebRuntimeContainer(
+                    manifest = manifest,
+                    remountGeneration = mountGeneration,
+                    onRuntimeHostAttached = onRuntimeHostAttached,
+                    onRuntimeHostDetached = onRuntimeHostDetached,
+                    onRuntimeReady = { appId ->
+                        isViewLoaded = true
+                        onRuntimeReady(appId)
+                    },
+                    onSecurityEventBlocked = onSecurityEventBlocked,
+                    onCapabilityRequested = onCapabilityRequested,
+                    onRuntimeTerminated = onRuntimeTerminated,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                if (isLoading || !isViewLoaded) {
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()

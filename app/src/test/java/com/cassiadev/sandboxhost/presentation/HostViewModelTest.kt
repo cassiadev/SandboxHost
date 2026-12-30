@@ -292,4 +292,52 @@ class HostViewModelTest {
             expectNoEvents()
         }
     }
+
+    @Test
+    fun ignoresStaleSecurityEventsOutsideActiveRuntimePhases() = runTest(testDispatcher) {
+        // 1. Idle phase
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/idle"))
+        assertEquals(0, viewModel.uiState.value.blockedRequestCount)
+        assertTrue(viewModel.uiState.value.blockedEvents.isEmpty())
+
+        // 2. UnsupportedRuntime phase
+        viewModel.onIntent(HostIntent.LaunchApp("rn-demo-placeholder"))
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/rn"))
+        assertEquals(0, viewModel.uiState.value.blockedRequestCount)
+        assertTrue(viewModel.uiState.value.blockedEvents.isEmpty())
+
+        // 3. Crashed phase
+        viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+        viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+        viewModel.onIntent(
+            HostIntent.RuntimeTerminated(
+                RuntimeTerminationReason(didCrash = true, detail = "OOM"),
+            ),
+        )
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/after-crash"))
+        assertEquals(0, viewModel.uiState.value.blockedRequestCount)
+        assertTrue(viewModel.uiState.value.blockedEvents.isEmpty())
+    }
+
+    @Test
+    fun runtimeGenerationIncrementsOnWebLaunchAndRecovery() = runTest(testDispatcher) {
+        assertEquals(0, viewModel.uiState.value.runtimeGeneration)
+
+        viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+        assertEquals(1, viewModel.uiState.value.runtimeGeneration)
+
+        // Relaunching same app increments generation for a clean WebView remount
+        viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+        assertEquals(2, viewModel.uiState.value.runtimeGeneration)
+
+        viewModel.onIntent(
+            HostIntent.RuntimeTerminated(
+                RuntimeTerminationReason(didCrash = true, detail = "OOM"),
+            ),
+        )
+        assertEquals(2, viewModel.uiState.value.runtimeGeneration)
+
+        viewModel.onIntent(HostIntent.RecoverRuntime)
+        assertEquals(3, viewModel.uiState.value.runtimeGeneration)
+    }
 }

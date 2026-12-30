@@ -96,6 +96,7 @@ sealed interface MiniAppPhase {
 data class HostUiState(
     val availableApps: List<MiniAppManifest> = emptyList(),
     val phase: MiniAppPhase = MiniAppPhase.Idle,
+    val runtimeGeneration: Int = 0,
     val blockedRequestCount: Int = 0,
     val blockedEvents: List<BlockedSecurityEvent> = emptyList(),
     val isCapabilityBusy: Boolean = false,

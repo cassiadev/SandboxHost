@@ -13,7 +13,6 @@ import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.model.RuntimeType
 import com.cassiadev.sandboxhost.registry.MiniAppRegistry
-import java.util.Collections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -25,7 +24,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -55,6 +53,7 @@ internal object HostReducer {
             RuntimeType.WEB_HTML -> HostReduction(
                 state = state.copy(
                     phase = MiniAppPhase.Loading(manifest),
+                    runtimeGeneration = state.runtimeGeneration + 1,
                     blockedRequestCount = 0,
                     blockedEvents = emptyList(),
                     isCapabilityBusy = false,
@@ -182,6 +181,7 @@ internal object HostReducer {
         return HostReduction(
             state = state.copy(
                 phase = MiniAppPhase.Loading(crashedPhase.manifest),
+                runtimeGeneration = state.runtimeGeneration + 1,
                 isCapabilityBusy = false,
             ),
             effects = listOf(HostEffect.RemountRuntime(crashedPhase.manifest)),
@@ -210,111 +210,124 @@ class HostViewModel(
     )
     val uiState: StateFlow<HostUiState> = _uiState.asStateFlow()
 
-    private val _effects = Channel<HostEffect>(Channel.BUFFERED)
+    // Channel.UNLIMITED ensures trySend never suspends or reorders burst effects.
+    private val _effects = Channel<HostEffect>(Channel.UNLIMITED)
     val effects: Flow<HostEffect> = _effects.receiveAsFlow()
 
+    // Serializes synchronous state/session updates so future Phase 2 RN TurboModule
+    // background-thread calls cannot race with Main-thread UI intents.
+    private val stateLock = Any()
     private var runtimeSessionId: Long = 0L
     private var nextBlockedEventId: Long = 0L
     private var inFlightCapabilities: Int = 0
-    private val activeCapabilityJobs: MutableSet<Job> =
-        Collections.synchronizedSet(mutableSetOf())
+    private val activeCapabilityJobs: MutableSet<Job> = mutableSetOf()
 
     fun onIntent(intent: HostIntent) {
         when (intent) {
-            is HostIntent.LaunchApp -> applyReduction(
+            is HostIntent.LaunchApp -> applyReductionLocked { state ->
                 HostReducer.reduceLaunchApp(
-                    state = _uiState.value,
+                    state = state,
                     appId = intent.appId,
                     manifest = registry.findById(intent.appId),
-                ),
-            )
+                )
+            }
 
-            HostIntent.CloseMiniApp -> applyReduction(
-                HostReducer.reduceCloseMiniApp(_uiState.value),
-            )
+            HostIntent.CloseMiniApp -> applyReductionLocked { state ->
+                HostReducer.reduceCloseMiniApp(state)
+            }
 
-            is HostIntent.RuntimeReady -> applyReduction(
+            is HostIntent.RuntimeReady -> applyReductionLocked { state ->
                 HostReducer.reduceRuntimeReady(
-                    state = _uiState.value,
+                    state = state,
                     appId = intent.appId,
-                ),
-            )
+                )
+            }
 
-            is HostIntent.SecurityEventBlocked -> {
+            is HostIntent.SecurityEventBlocked -> applyReductionLocked { state ->
+                val activeManifest = state.phase.activeRuntimeManifestOrNull
+                    ?: return@applyReductionLocked HostReduction(state = state)
                 nextBlockedEventId += 1L
-                val activeAppId = _uiState.value.phase.manifestOrNull?.appId ?: "host"
                 val event = BlockedSecurityEvent(
                     id = nextBlockedEventId,
-                    appId = activeAppId,
+                    appId = activeManifest.appId,
                     target = SecurityEventClassifier.cleanTarget(intent.target),
                     category = intent.category,
                     detail = intent.detail,
                     timestampMillis = clockMillis(),
                 )
-                applyReduction(
-                    HostReducer.reduceSecurityEventBlocked(
-                        state = _uiState.value,
-                        event = event,
-                    ),
+                HostReducer.reduceSecurityEventBlocked(
+                    state = state,
+                    event = event,
                 )
             }
 
-            is HostIntent.DismissBlockedEvent -> applyReduction(
+            is HostIntent.DismissBlockedEvent -> applyReductionLocked { state ->
                 HostReducer.reduceDismissBlockedEvent(
-                    state = _uiState.value,
+                    state = state,
                     eventId = intent.eventId,
-                ),
-            )
+                )
+            }
 
-            is HostIntent.BringBlockedEventToFront -> applyReduction(
+            is HostIntent.BringBlockedEventToFront -> applyReductionLocked { state ->
                 HostReducer.reduceBringBlockedEventToFront(
-                    state = _uiState.value,
+                    state = state,
                     eventId = intent.eventId,
-                ),
-            )
+                )
+            }
 
-            HostIntent.ClearBlockedEvents -> applyReduction(
-                HostReducer.reduceClearBlockedEvents(_uiState.value),
-            )
+            HostIntent.ClearBlockedEvents -> applyReductionLocked { state ->
+                HostReducer.reduceClearBlockedEvents(state)
+            }
 
             is HostIntent.CapabilityRequested -> handleCapabilityRequested(intent)
 
-            is HostIntent.RuntimeTerminated -> applyReduction(
+            is HostIntent.RuntimeTerminated -> applyReductionLocked { state ->
                 HostReducer.reduceRuntimeTerminated(
-                    state = _uiState.value,
+                    state = state,
                     reason = intent.reason,
-                ),
-            )
+                )
+            }
 
-            HostIntent.RecoverRuntime -> applyReduction(
-                HostReducer.reduceRecoverRuntime(_uiState.value),
-            )
+            HostIntent.RecoverRuntime -> applyReductionLocked { state ->
+                HostReducer.reduceRecoverRuntime(state)
+            }
         }
     }
 
-    private fun applyReduction(reduction: HostReduction) {
-        if (reduction.invalidateSession) {
-            invalidateRuntimeSession()
+    private fun applyReductionLocked(reducer: (HostUiState) -> HostReduction) {
+        val jobsToCancel: List<Job>
+        synchronized(stateLock) {
+            val reduction = reducer(_uiState.value)
+            jobsToCancel = if (reduction.invalidateSession) {
+                invalidateRuntimeSessionLocked()
+            } else {
+                emptyList()
+            }
+            _uiState.value = reduction.state
+            reduction.effects.forEach(::emitEffect)
         }
-        _uiState.value = reduction.state
-        reduction.effects.forEach(::emitEffect)
+        jobsToCancel.forEach { it.cancel() }
     }
 
     private fun handleCapabilityRequested(intent: HostIntent.CapabilityRequested) {
-        val activeManifest = _uiState.value.phase.activeRuntimeManifestOrNull
-        if (activeManifest == null) {
-            val errorJson = capabilityDispatcher.errorReplyJson(
-                requestId = intent.requestId,
-                code = "NO_ACTIVE_APP",
-                message = "No active mini-app runtime available to execute ${intent.action}",
-            )
-            emitEffect(HostEffect.DeliverCapabilityReply(intent.requestId, errorJson))
-            return
+        val activeManifest: MiniAppManifest
+        val capturedSessionId: Long
+        synchronized(stateLock) {
+            val candidate = _uiState.value.phase.activeRuntimeManifestOrNull
+            if (candidate == null) {
+                val errorJson = capabilityDispatcher.errorReplyJson(
+                    requestId = intent.requestId,
+                    code = "NO_ACTIVE_APP",
+                    message = "No active mini-app runtime available to execute ${intent.action}",
+                )
+                emitEffect(HostEffect.DeliverCapabilityReply(intent.requestId, errorJson))
+                return
+            }
+            activeManifest = candidate
+            capturedSessionId = runtimeSessionId
+            inFlightCapabilities += 1
+            _uiState.value = HostReducer.reduceCapabilityBusy(_uiState.value, isBusy = true)
         }
-
-        val capturedSessionId = runtimeSessionId
-        inFlightCapabilities += 1
-        _uiState.update { HostReducer.reduceCapabilityBusy(it, isBusy = true) }
 
         val launchedJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val currentJob = coroutineContext[Job]
@@ -328,64 +341,77 @@ class HostViewModel(
                     )
                 }
 
-                if (capturedSessionId == runtimeSessionId) {
-                    dispatchResult.toastMessage?.let { message ->
-                        emitEffect(HostEffect.ShowToast(message))
+                synchronized(stateLock) {
+                    if (capturedSessionId == runtimeSessionId) {
+                        dispatchResult.toastMessage?.let { message ->
+                            emitEffect(HostEffect.ShowToast(message))
+                        }
+                        emitEffect(
+                            HostEffect.DeliverCapabilityReply(
+                                requestId = intent.requestId,
+                                jsonResult = dispatchResult.replyJson,
+                            ),
+                        )
                     }
-                    emitEffect(
-                        HostEffect.DeliverCapabilityReply(
-                            requestId = intent.requestId,
-                            jsonResult = dispatchResult.replyJson,
-                        ),
-                    )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                if (capturedSessionId == runtimeSessionId) {
-                    val errorJson = capabilityDispatcher.errorReplyJson(
-                        requestId = intent.requestId,
-                        code = "INTERNAL_ERROR",
-                        message = e.message ?: "Unexpected capability execution failure",
-                    )
-                    emitEffect(
-                        HostEffect.DeliverCapabilityReply(
+                synchronized(stateLock) {
+                    if (capturedSessionId == runtimeSessionId) {
+                        val errorJson = capabilityDispatcher.errorReplyJson(
                             requestId = intent.requestId,
-                            jsonResult = errorJson,
-                        ),
-                    )
+                            code = "INTERNAL_ERROR",
+                            message = e.message ?: "Unexpected capability execution failure",
+                        )
+                        emitEffect(
+                            HostEffect.DeliverCapabilityReply(
+                                requestId = intent.requestId,
+                                jsonResult = errorJson,
+                            ),
+                        )
+                    }
                 }
             } finally {
-                if (currentJob != null) {
-                    activeCapabilityJobs.remove(currentJob)
-                }
-                if (capturedSessionId == runtimeSessionId) {
-                    inFlightCapabilities = (inFlightCapabilities - 1).coerceAtLeast(0)
-                    _uiState.update {
-                        HostReducer.reduceCapabilityBusy(it, isBusy = inFlightCapabilities > 0)
+                synchronized(stateLock) {
+                    if (currentJob != null) {
+                        activeCapabilityJobs.remove(currentJob)
+                    }
+                    if (capturedSessionId == runtimeSessionId) {
+                        inFlightCapabilities = (inFlightCapabilities - 1).coerceAtLeast(0)
+                        _uiState.value = HostReducer.reduceCapabilityBusy(
+                            _uiState.value,
+                            isBusy = inFlightCapabilities > 0,
+                        )
                     }
                 }
             }
         }
-        activeCapabilityJobs.add(launchedJob)
-        launchedJob.start()
+
+        val shouldStart = synchronized(stateLock) {
+            if (capturedSessionId == runtimeSessionId) {
+                activeCapabilityJobs.add(launchedJob)
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldStart) {
+            launchedJob.start()
+        } else {
+            launchedJob.cancel()
+        }
     }
 
-    private fun invalidateRuntimeSession() {
+    private fun invalidateRuntimeSessionLocked(): List<Job> {
         runtimeSessionId += 1L
         inFlightCapabilities = 0
-        val jobsSnapshot = synchronized(activeCapabilityJobs) {
-            activeCapabilityJobs.toList().also { activeCapabilityJobs.clear() }
-        }
-        jobsSnapshot.forEach { it.cancel() }
+        val jobsSnapshot = activeCapabilityJobs.toList()
+        activeCapabilityJobs.clear()
+        return jobsSnapshot
     }
 
     private fun emitEffect(effect: HostEffect) {
-        val result = _effects.trySend(effect)
-        if (!result.isSuccess) {
-            viewModelScope.launch {
-                _effects.send(effect)
-            }
-        }
+        _effects.trySend(effect)
     }
 }
