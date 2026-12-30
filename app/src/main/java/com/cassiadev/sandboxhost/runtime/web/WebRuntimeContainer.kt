@@ -18,9 +18,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import com.cassiadev.sandboxhost.runtime.MiniAppRuntimeHost
 
 /**

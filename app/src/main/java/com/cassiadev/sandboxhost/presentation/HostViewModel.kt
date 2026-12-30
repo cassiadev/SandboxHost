@@ -8,7 +8,6 @@ import com.cassiadev.sandboxhost.contract.HostEffect
 import com.cassiadev.sandboxhost.contract.HostIntent
 import com.cassiadev.sandboxhost.contract.HostUiState
 import com.cassiadev.sandboxhost.contract.MiniAppPhase
-import com.cassiadev.sandboxhost.contract.SecurityEventClassifier
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.model.RuntimeType
@@ -250,7 +249,7 @@ class HostViewModel(
                 val event = BlockedSecurityEvent(
                     id = nextBlockedEventId,
                     appId = activeManifest.appId,
-                    target = SecurityEventClassifier.cleanTarget(intent.target),
+                    target = intent.target.trim(),
                     category = intent.category,
                     detail = intent.detail,
                     timestampMillis = clockMillis(),

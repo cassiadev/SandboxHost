@@ -7,7 +7,7 @@ import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject

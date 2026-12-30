@@ -2,15 +2,7 @@ package com.cassiadev.sandboxhost.contract
 
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
-
-enum class SecurityBlockCategory(val displayLabel: String) {
-    CSP_POLICY("CSP 정책 차단"),
-    EXTERNAL_REQUEST("외부 통신 403"),
-    SCHEME_OR_NAVIGATION("스킴·이동 차단"),
-    PATH_TRAVERSAL("경로 탈출 차단"),
-    LOCAL_RESOURCE("로컬 리소스 차단"),
-    BRIDGE_SECURITY("브릿지 보안 차단"),
-}
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 
 data class BlockedSecurityEvent(
     val id: Long,
@@ -58,7 +50,7 @@ object SecurityEventClassifier {
         return stripped.trim()
     }
 
-    fun describe(rawTarget: String, category: SecurityBlockCategory): String {
+    fun describe(category: SecurityBlockCategory): String {
         return when (category) {
             SecurityBlockCategory.CSP_POLICY ->
                 "응답 헤더 Content-Security-Policy(connect-src 'none' / default-src 'self')가 렌더러 단계에서 외부 데이터 유출을 선제 차단했습니다."
@@ -118,9 +110,14 @@ sealed interface HostIntent {
     data class RuntimeReady(val appId: String) : HostIntent
     data class SecurityEventBlocked(
         val target: String,
-        val category: SecurityBlockCategory = SecurityEventClassifier.classify(target),
-        val detail: String = SecurityEventClassifier.describe(target, category),
-    ) : HostIntent
+        val category: SecurityBlockCategory,
+        val detail: String = SecurityEventClassifier.describe(category),
+    ) : HostIntent {
+        constructor(target: String) : this(
+            target = SecurityEventClassifier.cleanTarget(target),
+            category = SecurityEventClassifier.classify(target),
+        )
+    }
     data class DismissBlockedEvent(val eventId: Long) : HostIntent
     data class BringBlockedEventToFront(val eventId: Long) : HostIntent
     data object ClearBlockedEvents : HostIntent

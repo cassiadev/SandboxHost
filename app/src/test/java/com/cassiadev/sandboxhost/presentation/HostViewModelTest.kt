@@ -10,9 +10,9 @@ import com.cassiadev.sandboxhost.capability.MediaStoreSaver
 import com.cassiadev.sandboxhost.contract.HostEffect
 import com.cassiadev.sandboxhost.contract.HostIntent
 import com.cassiadev.sandboxhost.contract.MiniAppPhase
-import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.model.RuntimeType
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import com.cassiadev.sandboxhost.registry.BuiltInMiniAppRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -424,5 +424,31 @@ class HostViewModelTest {
         viewModel.onIntent(HostIntent.LaunchApp("rn-demo-placeholder"))
         viewModel.onIntent(HostIntent.RuntimeTerminated(reason))
         assertEquals(MiniAppPhase.UnsupportedRuntime(rnDemo), viewModel.uiState.value.phase)
+    }
+
+    @Test
+    fun typedSecurityEventPreservesCustomSchemePrefixesWithoutStripping() = runTest(testDispatcher) {
+        viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+        viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+
+        viewModel.onIntent(
+            HostIntent.SecurityEventBlocked(
+                target = "nav://custom-app/open",
+                category = SecurityBlockCategory.SCHEME_OR_NAVIGATION,
+            ),
+        )
+        viewModel.onIntent(
+            HostIntent.SecurityEventBlocked(
+                target = "bridge://external/call",
+                category = SecurityBlockCategory.SCHEME_OR_NAVIGATION,
+            ),
+        )
+
+        val events = viewModel.uiState.value.blockedEvents
+        assertEquals(2, events.size)
+        assertEquals("bridge://external/call", events[0].target)
+        assertEquals(SecurityBlockCategory.SCHEME_OR_NAVIGATION, events[0].category)
+        assertEquals("nav://custom-app/open", events[1].target)
+        assertEquals(SecurityBlockCategory.SCHEME_OR_NAVIGATION, events[1].category)
     }
 }

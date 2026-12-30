@@ -1,5 +1,6 @@
 package com.cassiadev.sandboxhost.contract
 
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,7 +94,7 @@ class SecurityEventClassifierTest {
     @Test
     fun providesNonBlankDescriptionForEveryCategory() {
         SecurityBlockCategory.entries.forEach { category ->
-            val description = SecurityEventClassifier.describe("raw-target", category)
+            val description = SecurityEventClassifier.describe(category)
             assertTrue("Expected non-blank description for $category", description.isNotBlank())
             assertTrue("Expected non-blank displayLabel for $category", category.displayLabel.isNotBlank())
         }

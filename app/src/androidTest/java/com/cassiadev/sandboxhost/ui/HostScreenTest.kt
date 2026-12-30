@@ -16,8 +16,8 @@ import com.cassiadev.sandboxhost.capability.PendingImageEntry
 import com.cassiadev.sandboxhost.capability.PendingImageStore
 import com.cassiadev.sandboxhost.contract.HostIntent
 import com.cassiadev.sandboxhost.contract.MiniAppPhase
-import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import com.cassiadev.sandboxhost.presentation.HostViewModel
 import com.cassiadev.sandboxhost.registry.BuiltInMiniAppRegistry
 import com.cassiadev.sandboxhost.ui.theme.SandboxHostTheme

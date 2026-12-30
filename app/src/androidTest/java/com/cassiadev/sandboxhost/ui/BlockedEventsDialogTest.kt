@@ -14,7 +14,7 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.cassiadev.sandboxhost.contract.BlockedSecurityEvent
-import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import com.cassiadev.sandboxhost.ui.theme.SandboxHostTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule

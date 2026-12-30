@@ -53,7 +53,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.cassiadev.sandboxhost.contract.BlockedSecurityEvent
-import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter

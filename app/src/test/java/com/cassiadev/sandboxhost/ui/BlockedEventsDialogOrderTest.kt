@@ -1,7 +1,7 @@
 package com.cassiadev.sandboxhost.ui
 
 import com.cassiadev.sandboxhost.contract.BlockedSecurityEvent
-import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

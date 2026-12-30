@@ -57,10 +57,10 @@ import com.cassiadev.sandboxhost.contract.HostEffect
 import com.cassiadev.sandboxhost.contract.HostIntent
 import com.cassiadev.sandboxhost.contract.HostUiState
 import com.cassiadev.sandboxhost.contract.MiniAppPhase
-import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.model.RuntimeType
+import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import com.cassiadev.sandboxhost.presentation.HostViewModel
 import com.cassiadev.sandboxhost.runtime.MiniAppRuntimeHost
 import com.cassiadev.sandboxhost.runtime.web.WebRuntimeContainer
