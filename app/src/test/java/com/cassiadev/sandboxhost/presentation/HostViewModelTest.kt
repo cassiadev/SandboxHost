@@ -1,0 +1,246 @@
+package com.cassiadev.sandboxhost.presentation
+
+import app.cash.turbine.test
+import com.cassiadev.sandboxhost.capability.CapabilityAction
+import com.cassiadev.sandboxhost.capability.CapabilityDispatcher
+import com.cassiadev.sandboxhost.capability.FakePendingImageStore
+import com.cassiadev.sandboxhost.capability.InMemoryKeyValueStore
+import com.cassiadev.sandboxhost.capability.IsolatedStorage
+import com.cassiadev.sandboxhost.capability.MediaStoreSaver
+import com.cassiadev.sandboxhost.contract.HostEffect
+import com.cassiadev.sandboxhost.contract.HostIntent
+import com.cassiadev.sandboxhost.contract.MiniAppPhase
+import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
+import com.cassiadev.sandboxhost.model.RuntimeType
+import com.cassiadev.sandboxhost.registry.BuiltInMiniAppRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HostViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private lateinit var registry: BuiltInMiniAppRegistry
+    private lateinit var viewModel: HostViewModel
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        registry = BuiltInMiniAppRegistry()
+        val dispatcher = CapabilityDispatcher(
+            isolatedStorage = IsolatedStorage(InMemoryKeyValueStore()),
+            mediaStoreSaver = MediaStoreSaver(FakePendingImageStore()),
+        )
+        viewModel = HostViewModel(
+            registry = registry,
+            capabilityDispatcher = dispatcher,
+            ioDispatcher = testDispatcher,
+        )
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun initialStateExposesBuiltInAppsInIdlePhase() {
+        val state = viewModel.uiState.value
+        assertEquals(3, state.availableApps.size)
+        assertEquals(listOf("qa-lab", "qa-lab-b", "rn-demo-placeholder"), state.availableApps.map { it.appId })
+        assertEquals(MiniAppPhase.Idle, state.phase)
+        assertEquals(0, state.blockedRequestCount)
+        assertFalse(state.isCapabilityBusy)
+    }
+
+    @Test
+    fun launchingWebHtmlAppTransitionsToLoadingEmitsMountAndBecomesRunningOnReady() = runTest(testDispatcher) {
+        val qaLab = registry.findById("qa-lab")!!
+
+        viewModel.effects.test {
+            viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+
+            assertEquals(MiniAppPhase.Loading(qaLab), viewModel.uiState.value.phase)
+            assertEquals(HostEffect.MountRuntime(qaLab), awaitItem())
+
+            // Stale ready callback for another app must be ignored
+            viewModel.onIntent(HostIntent.RuntimeReady("qa-lab-b"))
+            assertEquals(MiniAppPhase.Loading(qaLab), viewModel.uiState.value.phase)
+
+            viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+            assertEquals(MiniAppPhase.Running(qaLab), viewModel.uiState.value.phase)
+
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun launchingReactNativeAppTransitionsToUnsupportedRuntimeWithoutMounting() = runTest(testDispatcher) {
+        val rnDemo = registry.findById("rn-demo-placeholder")!!
+        assertEquals(RuntimeType.REACT_NATIVE, rnDemo.runtimeType)
+
+        viewModel.effects.test {
+            viewModel.onIntent(HostIntent.LaunchApp("rn-demo-placeholder"))
+
+            assertEquals(MiniAppPhase.UnsupportedRuntime(rnDemo), viewModel.uiState.value.phase)
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun securityEventBlockedAccumulatesBlockedRequestCount() = runTest(testDispatcher) {
+        viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+        viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/exfil"))
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/beacon"))
+        viewModel.onIntent(HostIntent.SecurityEventBlocked("intent://hack"))
+
+        assertEquals(3, viewModel.uiState.value.blockedRequestCount)
+    }
+
+    @Test
+    fun capabilityRequestEmitsReplyAndToastEffectsAndIsolatesStorageAcrossApps() = runTest(testDispatcher) {
+        viewModel.effects.test {
+            viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+            assertTrue(awaitItem() is HostEffect.MountRuntime)
+            viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+
+            // 1. STORAGE_SET in qa-lab
+            viewModel.onIntent(
+                HostIntent.CapabilityRequested(
+                    requestId = "req-set-1",
+                    action = CapabilityAction.STORAGE_SET,
+                    payload = """{"key":"user_secret","value":"from-qa-lab"}""",
+                ),
+            )
+            assertTrue(viewModel.uiState.value.isCapabilityBusy)
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.isCapabilityBusy)
+
+            val setReply = awaitItem() as HostEffect.DeliverCapabilityReply
+            assertEquals("req-set-1", setReply.requestId)
+            assertTrue(json.parseToJsonElement(setReply.jsonResult).jsonObject["ok"]!!.jsonPrimitive.boolean)
+
+            // 2. SHOW_TOAST emits both ShowToast and DeliverCapabilityReply
+            viewModel.onIntent(
+                HostIntent.CapabilityRequested(
+                    requestId = "req-toast-1",
+                    action = CapabilityAction.SHOW_TOAST,
+                    payload = """{"message":"Hello from mini-app"}""",
+                ),
+            )
+            advanceUntilIdle()
+
+            assertEquals(HostEffect.ShowToast("Hello from mini-app"), awaitItem())
+            val toastReply = awaitItem() as HostEffect.DeliverCapabilityReply
+            assertEquals("req-toast-1", toastReply.requestId)
+            assertTrue(json.parseToJsonElement(toastReply.jsonResult).jsonObject["ok"]!!.jsonPrimitive.boolean)
+
+            // 3. Switch to qa-lab-b and verify storage isolation
+            viewModel.onIntent(HostIntent.LaunchApp("qa-lab-b"))
+            assertTrue(awaitItem() is HostEffect.MountRuntime)
+            viewModel.onIntent(HostIntent.RuntimeReady("qa-lab-b"))
+
+            viewModel.onIntent(
+                HostIntent.CapabilityRequested(
+                    requestId = "req-get-b",
+                    action = CapabilityAction.STORAGE_GET,
+                    payload = """{"key":"user_secret"}""",
+                ),
+            )
+            advanceUntilIdle()
+
+            val getReply = awaitItem() as HostEffect.DeliverCapabilityReply
+            val getJson = json.parseToJsonElement(getReply.jsonResult).jsonObject
+            assertTrue(getJson["ok"]!!.jsonPrimitive.boolean)
+            assertFalse(getJson["data"]!!.jsonObject["found"]!!.jsonPrimitive.boolean)
+            assertEquals(JsonNull, getJson["data"]!!.jsonObject["value"])
+
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun runtimeTerminatedTransitionsToCrashedAndRecoverRuntimeEmitsRemount() = runTest(testDispatcher) {
+        val qaLab = registry.findById("qa-lab")!!
+        val crashReason = RuntimeTerminationReason(
+            didCrash = true,
+            detail = "Renderer OOM killed by OS",
+        )
+
+        viewModel.effects.test {
+            viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+            assertEquals(HostEffect.MountRuntime(qaLab), awaitItem())
+            viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+            assertEquals(MiniAppPhase.Running(qaLab), viewModel.uiState.value.phase)
+
+            viewModel.onIntent(HostIntent.RuntimeTerminated(crashReason))
+            assertEquals(MiniAppPhase.Crashed(qaLab, crashReason), viewModel.uiState.value.phase)
+
+            viewModel.onIntent(HostIntent.RecoverRuntime)
+            assertEquals(MiniAppPhase.Loading(qaLab), viewModel.uiState.value.phase)
+            assertEquals(HostEffect.RemountRuntime(qaLab), awaitItem())
+
+            viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+            assertEquals(MiniAppPhase.Running(qaLab), viewModel.uiState.value.phase)
+
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun switchingAppsDropsInFlightCapabilityRepliesFromPreviousSession() = runTest(testDispatcher) {
+        viewModel.effects.test {
+            viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+            assertTrue(awaitItem() is HostEffect.MountRuntime)
+            viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+
+            // Queue capability without advancing scheduler yet
+            viewModel.onIntent(
+                HostIntent.CapabilityRequested(
+                    requestId = "stale-req",
+                    action = CapabilityAction.SHOW_TOAST,
+                    payload = """{"message":"stale"}""",
+                ),
+            )
+            assertTrue(viewModel.uiState.value.isCapabilityBusy)
+
+            // Switch to qa-lab-b before stale capability completes
+            viewModel.onIntent(HostIntent.LaunchApp("qa-lab-b"))
+            val remount = awaitItem() as HostEffect.MountRuntime
+            assertEquals("qa-lab-b", remount.manifest.appId)
+            assertFalse(viewModel.uiState.value.isCapabilityBusy)
+
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun recoverRuntimeIsNoOpOutsideCrashedPhase() = runTest(testDispatcher) {
+        viewModel.effects.test {
+            viewModel.onIntent(HostIntent.RecoverRuntime)
+            assertEquals(MiniAppPhase.Idle, viewModel.uiState.value.phase)
+            expectNoEvents()
+        }
+    }
+}
