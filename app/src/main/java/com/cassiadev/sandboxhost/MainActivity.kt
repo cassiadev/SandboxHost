@@ -1,47 +1,63 @@
 package com.cassiadev.sandboxhost
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.cassiadev.sandboxhost.capability.CapabilityDispatcher
+import com.cassiadev.sandboxhost.capability.IsolatedStorage
+import com.cassiadev.sandboxhost.capability.MediaStoreSaver
+import com.cassiadev.sandboxhost.platform.AndroidMediaStoreImageStore
+import com.cassiadev.sandboxhost.platform.SharedPreferencesKeyValueStore
+import com.cassiadev.sandboxhost.presentation.HostViewModel
+import com.cassiadev.sandboxhost.registry.BuiltInMiniAppRegistry
+import com.cassiadev.sandboxhost.ui.HostScreen
 import com.cassiadev.sandboxhost.ui.theme.SandboxHostTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        val appContext = applicationContext
+        val viewModelFactory = HostViewModelFactory(appContext)
+
         setContent {
             SandboxHostTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
-                }
+                val hostViewModel: HostViewModel = viewModel(factory = viewModelFactory)
+                HostScreen(viewModel = hostViewModel)
             }
         }
     }
 }
 
-@Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
-}
-
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-    SandboxHostTheme {
-        Greeting("Android")
+private class HostViewModelFactory(
+    private val appContext: Context,
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(HostViewModel::class.java)) {
+            val prefs = appContext.getSharedPreferences(
+                "sandboxhost_isolated_storage",
+                Context.MODE_PRIVATE,
+            )
+            val isolatedStorage = IsolatedStorage(SharedPreferencesKeyValueStore(prefs))
+            val mediaStoreSaver = MediaStoreSaver(
+                pendingImageStore = AndroidMediaStoreImageStore(appContext.contentResolver),
+            )
+            val capabilityDispatcher = CapabilityDispatcher(
+                isolatedStorage = isolatedStorage,
+                mediaStoreSaver = mediaStoreSaver,
+            )
+            return HostViewModel(
+                registry = BuiltInMiniAppRegistry(),
+                capabilityDispatcher = capabilityDispatcher,
+            ) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }

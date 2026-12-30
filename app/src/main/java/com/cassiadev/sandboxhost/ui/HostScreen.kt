@@ -1,0 +1,579 @@
+package com.cassiadev.sandboxhost.ui
+
+import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cassiadev.sandboxhost.contract.HostEffect
+import com.cassiadev.sandboxhost.contract.HostIntent
+import com.cassiadev.sandboxhost.contract.HostUiState
+import com.cassiadev.sandboxhost.contract.MiniAppPhase
+import com.cassiadev.sandboxhost.model.MiniAppManifest
+import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
+import com.cassiadev.sandboxhost.model.RuntimeType
+import com.cassiadev.sandboxhost.presentation.HostViewModel
+import com.cassiadev.sandboxhost.runtime.MiniAppRuntimeHost
+import com.cassiadev.sandboxhost.runtime.web.WebRuntimeContainer
+
+private class RuntimeHostHolder {
+    var current: MiniAppRuntimeHost? = null
+}
+
+@Composable
+fun HostScreen(
+    viewModel: HostViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val runtimeHostHolder = remember { RuntimeHostHolder() }
+
+    var mountedAppId by rememberSaveable { mutableStateOf<String?>(null) }
+    var mountGeneration by rememberSaveable { mutableIntStateOf(0) }
+
+    LaunchedEffect(uiState.phase) {
+        if (uiState.phase !is MiniAppPhase.Loading && uiState.phase !is MiniAppPhase.Running) {
+            mountedAppId = null
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is HostEffect.MountRuntime -> {
+                    mountedAppId = effect.manifest.appId
+                    mountGeneration += 1
+                }
+
+                is HostEffect.RemountRuntime -> {
+                    mountedAppId = effect.manifest.appId
+                    mountGeneration += 1
+                }
+
+                is HostEffect.DeliverCapabilityReply -> {
+                    runtimeHostHolder.current?.deliverCapabilityReply(
+                        requestId = effect.requestId,
+                        jsonResult = effect.jsonResult,
+                    )
+                }
+
+                is HostEffect.ShowToast -> {
+                    Toast.makeText(context, effect.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val horizontalCutoutInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    val bottomRuntimeInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
+
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(horizontalCutoutInsets),
+        ) {
+            HostTopControlBar(
+                uiState = uiState,
+                onSelectApp = { appId -> viewModel.onIntent(HostIntent.LaunchApp(appId)) },
+            )
+
+            HorizontalDivider()
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .windowInsetsPadding(bottomRuntimeInsets),
+            ) {
+                when (val phase = uiState.phase) {
+                    MiniAppPhase.Idle -> {
+                        IdleLauncherView(
+                            availableApps = uiState.availableApps,
+                            onLaunchApp = { appId ->
+                                viewModel.onIntent(HostIntent.LaunchApp(appId))
+                            },
+                        )
+                    }
+
+                    is MiniAppPhase.UnsupportedRuntime -> {
+                        UnsupportedRuntimeView(
+                            manifest = phase.manifest,
+                            onSwitchToQaLab = {
+                                viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+                            },
+                        )
+                    }
+
+                    is MiniAppPhase.Crashed -> {
+                        CrashRecoveryOverlay(
+                            manifest = phase.manifest,
+                            reason = phase.reason,
+                            onRecover = {
+                                viewModel.onIntent(HostIntent.RecoverRuntime)
+                            },
+                        )
+                    }
+
+                    is MiniAppPhase.Loading,
+                    is MiniAppPhase.Running,
+                    -> {
+                        val manifest = phase.manifestOrNull!!
+                        val isLoading = phase is MiniAppPhase.Loading
+
+                        RuntimeCartridgeHost(
+                            manifest = manifest,
+                            isLoading = isLoading,
+                            isMounted = mountedAppId == manifest.appId,
+                            mountGeneration = mountGeneration,
+                            onRuntimeHostChanged = { host -> runtimeHostHolder.current = host },
+                            onRuntimeReady = { appId ->
+                                viewModel.onIntent(HostIntent.RuntimeReady(appId))
+                            },
+                            onSecurityEventBlocked = { target ->
+                                viewModel.onIntent(HostIntent.SecurityEventBlocked(target))
+                            },
+                            onCapabilityRequested = { requestId, action, payload ->
+                                viewModel.onIntent(
+                                    HostIntent.CapabilityRequested(
+                                        requestId = requestId,
+                                        action = action,
+                                        payload = payload,
+                                    ),
+                                )
+                            },
+                            onRuntimeTerminated = { reason ->
+                                viewModel.onIntent(HostIntent.RuntimeTerminated(reason))
+                            },
+                            onSwitchToQaLab = {
+                                viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HostTopControlBar(
+    uiState: HostUiState,
+    onSelectApp: (String) -> Unit,
+) {
+    val selectedAppId = uiState.phase.manifestOrNull?.appId
+
+    Surface(
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "SandboxHost",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    PhaseStatusBadge(phase = uiState.phase)
+                    if (uiState.isCapabilityBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                }
+
+                BlockedCounterBadge(count = uiState.blockedRequestCount)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                uiState.availableApps.forEach { app ->
+                    val runtimeTag = when (app.runtimeType) {
+                        RuntimeType.WEB_HTML -> "WEB"
+                        RuntimeType.REACT_NATIVE -> "RN"
+                    }
+                    FilterChip(
+                        selected = selectedAppId == app.appId,
+                        onClick = { onSelectApp(app.appId) },
+                        label = {
+                            Text(
+                                text = "${app.title} [$runtimeTag]",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhaseStatusBadge(phase: MiniAppPhase) {
+    val (label, containerColor, contentColor) = when (phase) {
+        MiniAppPhase.Idle -> Triple(
+            "대기",
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        is MiniAppPhase.Loading -> Triple(
+            "로딩 중",
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+
+        is MiniAppPhase.Running -> Triple(
+            "실행 중",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+
+        is MiniAppPhase.Crashed -> Triple(
+            "크래시 격리",
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+        )
+
+        is MiniAppPhase.UnsupportedRuntime -> Triple(
+            "미지원 런타임",
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+    ) {
+        Text(
+            text = label,
+            color = contentColor,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun BlockedCounterBadge(count: Int) {
+    val hasBlocks = count > 0
+    val containerColor = if (hasBlocks) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val contentColor = if (hasBlocks) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+    ) {
+        Text(
+            text = "차단 $count",
+            color = contentColor,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun RuntimeCartridgeHost(
+    manifest: MiniAppManifest,
+    isLoading: Boolean,
+    isMounted: Boolean,
+    mountGeneration: Int,
+    onRuntimeHostChanged: (MiniAppRuntimeHost?) -> Unit,
+    onRuntimeReady: (appId: String) -> Unit,
+    onSecurityEventBlocked: (target: String) -> Unit,
+    onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
+    onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
+    onSwitchToQaLab: () -> Unit,
+) {
+    when (manifest.runtimeType) {
+        RuntimeType.WEB_HTML -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (isMounted) {
+                    WebRuntimeContainer(
+                        manifest = manifest,
+                        remountGeneration = mountGeneration,
+                        onRuntimeHostChanged = onRuntimeHostChanged,
+                        onRuntimeReady = onRuntimeReady,
+                        onSecurityEventBlocked = onSecurityEventBlocked,
+                        onCapabilityRequested = onCapabilityRequested,
+                        onRuntimeTerminated = onRuntimeTerminated,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                if (isLoading || !isMounted) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter),
+                    )
+                }
+            }
+        }
+
+        RuntimeType.REACT_NATIVE -> {
+            UnsupportedRuntimeView(
+                manifest = manifest,
+                onSwitchToQaLab = onSwitchToQaLab,
+            )
+        }
+    }
+}
+
+@Composable
+private fun IdleLauncherView(
+    availableApps: List<MiniAppManifest>,
+    onLaunchApp: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "미니앱 샌드박스 런처",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = "실행할 미니앱을 선택하세요. 각 웹 미니앱은 독립된 가상 Origin(https://{appId}.sandboxhost.local)과 격리 저장소에서 실행됩니다.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+
+        availableApps.forEach { app ->
+            Card(
+                onClick = { onLaunchApp(app.appId) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = app.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = app.runtimeType.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = "appId: ${app.appId} · entry: ${app.entryPoint}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrashRecoveryOverlay(
+    manifest: MiniAppManifest,
+    reason: RuntimeTerminationReason,
+    onRecover: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "미니앱 렌더러가 비정상 종료되었습니다",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    text = "호스트 앱은 안전하게 격리·생존했습니다. 종료된 WebView 인스턴스는 정리되었으며, 새 렌더러로 즉시 복구할 수 있습니다.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "미니앱: ${manifest.title} (${manifest.appId})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "didCrash=${reason.didCrash} · ${reason.detail}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Button(
+                    onClick = onRecover,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(text = "런타임 복구 (새 WebView로 재마운트)")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnsupportedRuntimeView(
+    manifest: MiniAppManifest,
+    onSwitchToQaLab: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Phase 2 예정 런타임 (${manifest.runtimeType.name})",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "${manifest.title} (${manifest.entryPoint})은 React Native 런타임 카트리지(Phase 2)가 필요한 미니앱입니다. 현재 Phase 1 호스트에서는 WEB_HTML 런타임만 마운트되며, 공용 MVI 상태 머신과 Capability 계약은 Phase 2 확장을 위해 이미 준비되어 있습니다.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(onClick = onSwitchToQaLab) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(text = "QA Lab (WEB_HTML) 열기")
+                    }
+                }
+            }
+        }
+    }
+}
