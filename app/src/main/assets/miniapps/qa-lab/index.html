@@ -135,6 +135,18 @@
       color: #a7f3d0;
       margin-top: 4px;
     }
+    .result-box {
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 8px;
+      background: #020617;
+      border: 1px solid #334155;
+      font-size: 12px;
+      color: #e2e8f0;
+      word-break: break-word;
+    }
+    .result-box.ok { border-color: var(--ok); color: #a7f3d0; }
+    .result-box.err { border-color: var(--danger); color: #fecaca; }
   </style>
 </head>
 <body>
@@ -181,6 +193,7 @@
       <button class="secondary" id="btnStorageGet">STORAGE_GET</button>
       <button class="ok" id="btnToast">SHOW_TOAST</button>
     </div>
+    <div class="result-box" id="storageResult">아직 STORAGE_SET / STORAGE_GET을 호출하지 않았습니다.</div>
   </section>
 
   <!-- 4. Canvas PNG -> MediaStore SAVE_IMAGE -->
@@ -338,12 +351,28 @@
       });
 
       // 3. Isolated Storage & Toast
+      const storageResultEl = document.getElementById("storageResult");
+      function setStorageResult(text, status) {
+        storageResultEl.textContent = text;
+        storageResultEl.classList.remove("ok", "err");
+        if (status) storageResultEl.classList.add(status);
+      }
+
       document.getElementById("btnStorageSet").addEventListener("click", async () => {
         const key = document.getElementById("storageKey").value;
         const value = document.getElementById("storageValue").value;
         try {
-          await invokeCapability("STORAGE_SET", { key, value });
+          const reply = await invokeCapability("STORAGE_SET", { key, value });
+          if (reply.ok) {
+            setStorageResult(`저장 완료 (qa-lab 전용): ${key} = "${value}"`, "ok");
+          } else {
+            setStorageResult(
+              `저장 실패 [${reply.error?.code || "ERR"}]: ${reply.error?.message || "unknown"}`,
+              "err",
+            );
+          }
         } catch (err) {
+          setStorageResult(`브릿지 오류: ${err}`, "err");
           appendLog("ERR", String(err));
         }
       });
@@ -351,8 +380,21 @@
       document.getElementById("btnStorageGet").addEventListener("click", async () => {
         const key = document.getElementById("storageKey").value;
         try {
-          await invokeCapability("STORAGE_GET", { key });
+          const reply = await invokeCapability("STORAGE_GET", { key });
+          if (reply.ok && reply.data) {
+            if (reply.data.found) {
+              setStorageResult(`조회 성공 (qa-lab 전용): ${key} = "${reply.data.value}"`, "ok");
+            } else {
+              setStorageResult(`조회 결과: '${key}' 키가 저장되어 있지 않습니다 (found=false, value=null).`, null);
+            }
+          } else {
+            setStorageResult(
+              `조회 실패 [${reply.error?.code || "ERR"}]: ${reply.error?.message || "unknown"}`,
+              "err",
+            );
+          }
         } catch (err) {
+          setStorageResult(`브릿지 오류: ${err}`, "err");
           appendLog("ERR", String(err));
         }
       });

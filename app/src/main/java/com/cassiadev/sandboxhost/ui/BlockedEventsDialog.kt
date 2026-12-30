@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,10 +32,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,24 +47,30 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.cassiadev.sandboxhost.contract.BlockedSecurityEvent
 import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 private const val MAX_VISIBLE_STACK_CARDS = 5
 private val CARD_PEEK_STEP = 48.dp
 private val FRONT_CARD_HEIGHT = 296.dp
 private val DISMISS_DRAG_THRESHOLD = 110.dp
+
+private val DIALOG_SHAPE = RoundedCornerShape(24.dp)
+private val CARD_SHAPE = RoundedCornerShape(18.dp)
+private val TARGET_BOX_SHAPE = RoundedCornerShape(10.dp)
+private val BADGE_SHAPE = RoundedCornerShape(6.dp)
+private val PILL_SHAPE = RoundedCornerShape(999.dp)
+private val TIMESTAMP_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 @Composable
 fun BlockedEventsDialog(
@@ -81,7 +88,7 @@ fun BlockedEventsDialog(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .padding(vertical = 24.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = DIALOG_SHAPE,
             tonalElevation = 8.dp,
             color = MaterialTheme.colorScheme.surface,
         ) {
@@ -107,7 +114,7 @@ fun BlockedEventsDialog(
                                 fontWeight = FontWeight.Bold,
                             )
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = PILL_SHAPE,
                                 color = if (events.isNotEmpty()) {
                                     MaterialTheme.colorScheme.errorContainer
                                 } else {
@@ -194,8 +201,18 @@ private fun TaskManagerBlockedDeck(
     onBringToFront: (Long) -> Unit,
     onDismissEvent: (Long) -> Unit,
 ) {
-    val visibleEvents = events.take(MAX_VISIBLE_STACK_CARDS)
+    val visibleEvents = remember(events) { events.take(MAX_VISIBLE_STACK_CARDS) }
     val maxDepth = visibleEvents.lastIndex
+    val depthById = remember(visibleEvents) {
+        buildMap(visibleEvents.size) {
+            visibleEvents.forEachIndexed { index, event -> put(event.id, index) }
+        }
+    }
+    // Keep slot order stable by event.id so reordering never moves/reattaches LayoutNodes;
+    // visual stacking and motion are handled exclusively via zIndex + GPU graphicsLayer.
+    val stableVisibleEvents = remember(visibleEvents) {
+        visibleEvents.sortedBy { it.id }
+    }
     val deckHeight by animateDpAsState(
         targetValue = FRONT_CARD_HEIGHT + (CARD_PEEK_STEP * maxDepth),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -207,8 +224,8 @@ private fun TaskManagerBlockedDeck(
             .fillMaxWidth()
             .height(deckHeight),
     ) {
-        for (depth in maxDepth downTo 0) {
-            val event = visibleEvents[depth]
+        stableVisibleEvents.forEach { event ->
+            val depth = depthById[event.id] ?: maxDepth
             key(event.id) {
                 StackedSecurityWindowCard(
                     event = event,
@@ -232,20 +249,35 @@ private fun StackedSecurityWindowCard(
 ) {
     val isFront = depth == 0
     val density = LocalDensity.current
-    val dismissThresholdPx = with(density) { DISMISS_DRAG_THRESHOLD.toPx() }
+    val peekStepPx = remember(density) { with(density) { CARD_PEEK_STEP.toPx() } }
+    val dismissThresholdPx = remember(density) { with(density) { DISMISS_DRAG_THRESHOLD.toPx() } }
     val coroutineScope = rememberCoroutineScope()
     val dragOffsetX = remember(event.id) { Animatable(0f) }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
 
-    val topOffset by animateDpAsState(
-        targetValue = CARD_PEEK_STEP * (maxDepth - depth),
+    LaunchedEffect(isFront) {
+        if (!isFront && dragOffsetX.value != 0f) {
+            dragOffsetX.snapTo(0f)
+        }
+    }
+
+    // Read animated States ONLY inside graphicsLayer (Draw phase) to avoid per-frame
+    // recomposition and layout of all 5 cards during reorder spring animations.
+    val topOffsetPxState = animateFloatAsState(
+        targetValue = peekStepPx * (maxDepth - depth),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "cardTopOffset",
+        label = "cardTopOffsetPx",
     )
-    val cardScale by animateFloatAsState(
+    val cardScaleState = animateFloatAsState(
         targetValue = (1f - depth * 0.045f).coerceAtLeast(0.82f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "cardScale",
     )
+    val formattedTimestamp = remember(event.timestampMillis) {
+        Instant.ofEpochMilli(event.timestampMillis)
+            .atZone(ZoneId.systemDefault())
+            .format(TIMESTAMP_FORMATTER)
+    }
     val accentColor = categoryAccentColor(event.category)
     val cardContainerColor = if (isFront) {
         MaterialTheme.colorScheme.surfaceContainerHigh
@@ -265,7 +297,7 @@ private fun StackedSecurityWindowCard(
                                 targetValue = exitTarget,
                                 animationSpec = spring(stiffness = Spring.StiffnessMedium),
                             )
-                            onDismiss()
+                            latestOnDismiss()
                         }
                     } else {
                         coroutineScope.launch {
@@ -286,7 +318,7 @@ private fun StackedSecurityWindowCard(
                 },
                 onHorizontalDrag = { change, dragAmount ->
                     change.consume()
-                    coroutineScope.launch {
+                    coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
                         dragOffsetX.snapTo(dragOffsetX.value + dragAmount)
                     }
                 },
@@ -301,25 +333,27 @@ private fun StackedSecurityWindowCard(
             .fillMaxWidth()
             .height(FRONT_CARD_HEIGHT)
             .zIndex((maxDepth - depth).toFloat())
-            .offset(y = topOffset)
-            .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
             .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
+                val dragX = dragOffsetX.value
+                translationX = dragX
+                translationY = topOffsetPxState.value
+                val scale = cardScaleState.value
+                scaleX = scale
+                scaleY = scale
                 if (isFront) {
-                    rotationZ = (dragOffsetX.value / 36f).coerceIn(-12f, 12f)
-                    alpha = (1f - abs(dragOffsetX.value) / (dismissThresholdPx * 4f)).coerceIn(0.45f, 1f)
+                    rotationZ = (dragX / 36f).coerceIn(-12f, 12f)
+                    alpha = (1f - abs(dragX) / (dismissThresholdPx * 4f)).coerceIn(0.45f, 1f)
                 }
             }
             .then(gestureModifier),
-        shape = RoundedCornerShape(18.dp),
+        shape = CARD_SHAPE,
         border = BorderStroke(
             width = if (isFront) 1.5.dp else 1.dp,
             color = if (isFront) accentColor else accentColor.copy(alpha = 0.45f),
         ),
         colors = CardDefaults.cardColors(containerColor = cardContainerColor),
         elevation = CardDefaults.cardElevation(
-            defaultElevation = (10 - depth * 2).coerceAtLeast(2).dp,
+            defaultElevation = if (isFront) 6.dp else 2.dp,
         ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -336,7 +370,7 @@ private fun StackedSecurityWindowCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = BADGE_SHAPE,
                         color = accentColor,
                     ) {
                         Text(
@@ -350,7 +384,7 @@ private fun StackedSecurityWindowCard(
 
                     Text(
                         text = if (isFront) {
-                            "#${event.id} · ${event.appId} · ${formatTimestamp(event.timestampMillis)}"
+                            "#${event.id} · ${event.appId} · $formattedTimestamp"
                         } else {
                             "#${event.id} · ${event.target}"
                         },
@@ -362,7 +396,7 @@ private fun StackedSecurityWindowCard(
 
                     Surface(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = PILL_SHAPE,
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
                     ) {
                         Text(
@@ -376,7 +410,7 @@ private fun StackedSecurityWindowCard(
                 }
             }
 
-            // Full forensic detail inside front window
+            // Full forensic detail inside front window (lighter non-scrolling text when stacked behind)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -390,22 +424,35 @@ private fun StackedSecurityWindowCard(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = TARGET_BOX_SHAPE,
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(82.dp),
                 ) {
-                    Text(
-                        text = event.target,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(10.dp),
-                    )
+                    if (isFront) {
+                        Text(
+                            text = event.target,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp),
+                        )
+                    } else {
+                        Text(
+                            text = event.target,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp),
+                        )
+                    }
                 }
 
                 Text(
@@ -440,25 +487,32 @@ private fun BlockedWindowSelectorStrip(
     frontEventId: Long,
     onSelectEvent: (Long) -> Unit,
 ) {
+    // Keep selector chip ordering stable (newest event ID first) so tapping a chip
+    // does not shuffle the strip out from under the user's finger.
+    val orderedChips = remember(events) {
+        events.sortedByDescending { it.id }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        events.forEach { event ->
-            FilterChip(
-                selected = event.id == frontEventId,
-                onClick = { onSelectEvent(event.id) },
-                label = {
-                    Text(
-                        text = "#${event.id} ${event.category.displayLabel}",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                },
-            )
+        orderedChips.forEach { event ->
+            key(event.id) {
+                FilterChip(
+                    selected = event.id == frontEventId,
+                    onClick = { onSelectEvent(event.id) },
+                    label = {
+                        Text(
+                            text = "#${event.id} ${event.category.displayLabel}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                )
+            }
         }
     }
 }
@@ -494,9 +548,4 @@ private fun categoryAccentColor(category: SecurityBlockCategory): Color {
         SecurityBlockCategory.LOCAL_RESOURCE -> Color(0xFFBE123C)
         SecurityBlockCategory.BRIDGE_SECURITY -> Color(0xFF2563EB)
     }
-}
-
-private fun formatTimestamp(timestampMillis: Long): String {
-    val formatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    return formatter.format(Date(timestampMillis))
 }
