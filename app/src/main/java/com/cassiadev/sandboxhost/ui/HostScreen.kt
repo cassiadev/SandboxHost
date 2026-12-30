@@ -48,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -277,11 +278,15 @@ private fun HostTopControlBar(
                         text = if (canReturnHome) "‹ SandboxHost" else "SandboxHost",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        modifier = if (canReturnHome) {
-                            Modifier.clickable(onClick = onReturnHome)
-                        } else {
-                            Modifier
-                        },
+                        modifier = Modifier
+                            .testTag("top_home_title")
+                            .then(
+                                if (canReturnHome) {
+                                    Modifier.clickable(onClick = onReturnHome)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
                     PhaseStatusBadge(phase = uiState.phase)
                     if (uiState.isCapabilityBusy) {
@@ -312,6 +317,7 @@ private fun HostTopControlBar(
                     FilterChip(
                         selected = selectedAppId == app.appId,
                         onClick = { onSelectApp(app.appId) },
+                        modifier = Modifier.testTag("top_app_chip_${app.appId}"),
                         label = {
                             Text(
                                 text = "${app.title} [$runtimeTag]",
@@ -369,7 +375,9 @@ private fun PhaseStatusBadge(phase: MiniAppPhase) {
             color = contentColor,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier
+                .testTag("top_phase_badge")
+                .padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }
 }
@@ -395,6 +403,7 @@ private fun BlockedCounterBadge(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
         color = containerColor,
+        modifier = Modifier.testTag("top_blocked_badge"),
     ) {
         Text(
             text = "차단 $count ▾",
@@ -486,7 +495,9 @@ private fun IdleLauncherView(
         availableApps.forEach { app ->
             Card(
                 onClick = { onLaunchApp(app.appId) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("launcher_card_${app.appId}"),
             ) {
                 Column(
                     modifier = Modifier
@@ -579,7 +590,9 @@ private fun CrashRecoveryOverlay(
                 }
                 Button(
                     onClick = onRecover,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("crash_recover_button"),
                 ) {
                     Text(text = "런타임 복구 (새 WebView로 재마운트)")
                 }
@@ -625,7 +638,10 @@ private fun UnsupportedRuntimeView(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    OutlinedButton(onClick = onSwitchToQaLab) {
+                    OutlinedButton(
+                        onClick = onSwitchToQaLab,
+                        modifier = Modifier.testTag("unsupported_switch_web_button"),
+                    ) {
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(text = "QA Lab (WEB_HTML) 열기")
                     }

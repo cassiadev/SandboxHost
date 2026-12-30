@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -159,9 +160,13 @@ fun BlockedEventsDialog(
                         onDismissEvent = onDismissEvent,
                     )
 
+                    val orderedEvents = remember(events) {
+                        events.sortedByDescending { it.id }
+                    }
+
                     if (events.size > 1) {
                         BlockedWindowSelectorStrip(
-                            events = events,
+                            orderedEvents = orderedEvents,
                             frontEventId = events.first().id,
                             onSelectEvent = onBringToFront,
                         )
@@ -181,9 +186,12 @@ fun BlockedEventsDialog(
                             Text("모두 비우기")
                         }
 
-                        if (events.size > 1) {
+                        val nextEventId = remember(events, orderedEvents) {
+                            nextBlockedEventIdToFocus(events = events, orderedEvents = orderedEvents)
+                        }
+                        if (nextEventId != null) {
                             OutlinedButton(
-                                onClick = { onBringToFront(events[1].id) },
+                                onClick = { onBringToFront(nextEventId) },
                             ) {
                                 Text("다음 창 앞으로")
                             }
@@ -332,6 +340,7 @@ private fun StackedSecurityWindowCard(
         modifier = Modifier
             .fillMaxWidth()
             .height(FRONT_CARD_HEIGHT)
+            .testTag("blocked_card_${event.id}")
             .zIndex((maxDepth - depth).toFloat())
             .graphicsLayer {
                 val dragX = dragOffsetX.value
@@ -391,13 +400,16 @@ private fun StackedSecurityWindowCard(
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(if (isFront) Modifier.testTag("blocked_front_title") else Modifier),
                     )
 
                     Surface(
                         onClick = onDismiss,
                         shape = PILL_SHAPE,
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                        modifier = Modifier.testTag("blocked_dismiss_${event.id}"),
                     ) {
                         Text(
                             text = "✕",
@@ -483,26 +495,22 @@ private fun StackedSecurityWindowCard(
 
 @Composable
 private fun BlockedWindowSelectorStrip(
-    events: List<BlockedSecurityEvent>,
+    orderedEvents: List<BlockedSecurityEvent>,
     frontEventId: Long,
     onSelectEvent: (Long) -> Unit,
 ) {
-    // Keep selector chip ordering stable (newest event ID first) so tapping a chip
-    // does not shuffle the strip out from under the user's finger.
-    val orderedChips = remember(events) {
-        events.sortedByDescending { it.id }
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        orderedChips.forEach { event ->
+        orderedEvents.forEach { event ->
             key(event.id) {
                 FilterChip(
                     selected = event.id == frontEventId,
                     onClick = { onSelectEvent(event.id) },
+                    modifier = Modifier.testTag("blocked_chip_${event.id}"),
                     label = {
                         Text(
                             text = "#${event.id} ${event.category.displayLabel}",
@@ -515,6 +523,21 @@ private fun BlockedWindowSelectorStrip(
             }
         }
     }
+}
+
+/**
+ * Selects the next blocked event in stable descending-ID order so repeated taps on
+ * "다음 창 앞으로" cycle cleanly across every event rather than ping-ponging between 2 items.
+ */
+internal fun nextBlockedEventIdToFocus(
+    events: List<BlockedSecurityEvent>,
+    orderedEvents: List<BlockedSecurityEvent> = events.sortedByDescending { it.id },
+): Long? {
+    if (orderedEvents.size < 2 || events.isEmpty()) return null
+    val currentFrontId = events.first().id
+    val currentIndex = orderedEvents.indexOfFirst { it.id == currentFrontId }
+    val nextIndex = if (currentIndex == -1) 0 else (currentIndex + 1) % orderedEvents.size
+    return orderedEvents[nextIndex].id
 }
 
 @Composable
