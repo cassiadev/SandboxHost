@@ -111,15 +111,34 @@ class HostViewModelTest {
         viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
         viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
 
-        viewModel.onIntent(HostIntent.SecurityEventBlocked("csp:Refused to connect to 'https://example.com/exfil'"))
-        viewModel.onIntent(HostIntent.SecurityEventBlocked("nav:intent://settings#Intent;end"))
-        viewModel.onIntent(HostIntent.SecurityEventBlocked("path-traversal:https://qa-lab.sandboxhost.local/%252e%252e/qa-lab-b/index.html"))
+        viewModel.onIntent(
+            HostIntent.SecurityEventBlocked(
+                target = "Refused to connect to 'https://example.com/exfil'",
+                category = SecurityBlockCategory.CSP_POLICY,
+            ),
+        )
+        viewModel.onIntent(
+            HostIntent.SecurityEventBlocked(
+                target = "intent://settings#Intent;end",
+                category = SecurityBlockCategory.SCHEME_OR_NAVIGATION,
+            ),
+        )
+        viewModel.onIntent(
+            HostIntent.SecurityEventBlocked(
+                target = "https://qa-lab.sandboxhost.local/%252e%252e/qa-lab-b/index.html",
+                category = SecurityBlockCategory.PATH_TRAVERSAL,
+            ),
+        )
 
         val stateAfterBlocks = viewModel.uiState.value
         assertEquals(3, stateAfterBlocks.blockedRequestCount)
         assertEquals(3, stateAfterBlocks.blockedEvents.size)
         // Newest blocked event sits at front (index 0)
         assertEquals(SecurityBlockCategory.PATH_TRAVERSAL, stateAfterBlocks.blockedEvents[0].category)
+        assertEquals(
+            "https://qa-lab.sandboxhost.local/%252e%252e/qa-lab-b/index.html",
+            stateAfterBlocks.blockedEvents[0].target,
+        )
         assertEquals(SecurityBlockCategory.SCHEME_OR_NAVIGATION, stateAfterBlocks.blockedEvents[1].category)
         assertEquals(SecurityBlockCategory.CSP_POLICY, stateAfterBlocks.blockedEvents[2].category)
 

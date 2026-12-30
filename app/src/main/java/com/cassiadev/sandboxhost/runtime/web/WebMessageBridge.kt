@@ -7,6 +7,7 @@ import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -135,7 +136,7 @@ internal object WebBridgeMessageParser {
 class WebMessageBridge(
     private val appId: String,
     private val onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
-    private val onSecurityEventBlocked: (target: String) -> Unit,
+    private val onSecurityEventBlocked: (target: String, category: SecurityBlockCategory) -> Unit,
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
 ) {
     private val allowedOrigin: String = SandboxPolicy.allowedOrigin(appId)
@@ -150,12 +151,16 @@ class WebMessageBridge(
             if (detached) return@WebMessageListener
 
             if (!isMainFrame) {
-                postToMain { onSecurityEventBlocked("bridge:non-main-frame:$sourceOrigin") }
+                postToMain {
+                    onSecurityEventBlocked("non-main-frame:$sourceOrigin", SecurityBlockCategory.BRIDGE_SECURITY)
+                }
                 return@WebMessageListener
             }
 
             if (!sourceOrigin.toString().equals(allowedOrigin, ignoreCase = true)) {
-                postToMain { onSecurityEventBlocked("bridge:origin-mismatch:$sourceOrigin") }
+                postToMain {
+                    onSecurityEventBlocked("origin-mismatch:$sourceOrigin", SecurityBlockCategory.BRIDGE_SECURITY)
+                }
                 return@WebMessageListener
             }
 

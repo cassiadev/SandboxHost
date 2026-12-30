@@ -57,6 +57,7 @@ import com.cassiadev.sandboxhost.contract.HostEffect
 import com.cassiadev.sandboxhost.contract.HostIntent
 import com.cassiadev.sandboxhost.contract.HostUiState
 import com.cassiadev.sandboxhost.contract.MiniAppPhase
+import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.model.RuntimeType
@@ -228,8 +229,13 @@ fun HostScreen(
                             onRuntimeReady = { appId ->
                                 viewModel.onIntent(HostIntent.RuntimeReady(appId))
                             },
-                            onSecurityEventBlocked = { target ->
-                                viewModel.onIntent(HostIntent.SecurityEventBlocked(target))
+                            onSecurityEventBlocked = { target, category ->
+                                viewModel.onIntent(
+                                    HostIntent.SecurityEventBlocked(
+                                        target = target,
+                                        category = category,
+                                    ),
+                                )
                             },
                             onCapabilityRequested = { requestId, action, payload ->
                                 viewModel.onIntent(
@@ -433,7 +439,7 @@ private fun RuntimeCartridgeHost(
     onRuntimeHostAttached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeHostDetached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeReady: (appId: String) -> Unit,
-    onSecurityEventBlocked: (target: String) -> Unit,
+    onSecurityEventBlocked: (target: String, category: SecurityBlockCategory) -> Unit,
     onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
     onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
     onSwitchToQaLab: () -> Unit,

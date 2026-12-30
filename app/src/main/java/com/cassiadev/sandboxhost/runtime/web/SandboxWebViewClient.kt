@@ -12,6 +12,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import java.io.ByteArrayInputStream
@@ -30,7 +31,7 @@ class SandboxWebViewClient(
     private val manifest: MiniAppManifest,
     private val assetManager: AssetManager,
     private val onRuntimeReady: (appId: String) -> Unit,
-    private val onSecurityEventBlocked: (target: String) -> Unit,
+    private val onSecurityEventBlocked: (target: String, category: SecurityBlockCategory) -> Unit,
     private val onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
 ) : WebViewClient() {
@@ -49,7 +50,7 @@ class SandboxWebViewClient(
                 manifest = manifest,
                 assetManager = assetManager,
                 onTraversalBlocked = { path ->
-                    postToMain { onSecurityEventBlocked("path-traversal:$path") }
+                    postToMain { onSecurityEventBlocked(path, SecurityBlockCategory.PATH_TRAVERSAL) }
                 },
             ),
         )
@@ -61,7 +62,7 @@ class SandboxWebViewClient(
     ): WebResourceResponse {
         val urlString = request.url.toString()
         if (!SandboxPolicy.isAllowedRequestUrl(manifest.appId, urlString)) {
-            postToMain { onSecurityEventBlocked(urlString) }
+            postToMain { onSecurityEventBlocked(urlString, SecurityBlockCategory.EXTERNAL_REQUEST) }
             return forbiddenResponse()
         }
 
@@ -77,7 +78,7 @@ class SandboxWebViewClient(
         // Never return null: falling back to the real network would leak DNS or allow bypass.
         val response = assetLoader.shouldInterceptRequest(lookupUri)
         if (response == null) {
-            postToMain { onSecurityEventBlocked(urlString) }
+            postToMain { onSecurityEventBlocked(urlString, SecurityBlockCategory.EXTERNAL_REQUEST) }
             return forbiddenResponse()
         }
         return response
@@ -89,13 +90,13 @@ class SandboxWebViewClient(
     ): Boolean {
         val urlString = request.url.toString()
         if (!SandboxPolicy.isAllowedRequestUrl(manifest.appId, urlString)) {
-            postToMain { onSecurityEventBlocked("nav:$urlString") }
+            postToMain { onSecurityEventBlocked(urlString, SecurityBlockCategory.SCHEME_OR_NAVIGATION) }
             return true
         }
 
         val resolvedAssetPath = SandboxPolicy.resolveNavigationAssetPath(manifest, urlString)
         if (resolvedAssetPath == null) {
-            postToMain { onSecurityEventBlocked("path-traversal:$urlString") }
+            postToMain { onSecurityEventBlocked(urlString, SecurityBlockCategory.PATH_TRAVERSAL) }
             return true
         }
 
@@ -103,7 +104,10 @@ class SandboxWebViewClient(
             // Prevents Chromium's GURL-collapsed traversal (e.g. /%2e%2e/other-app/index.html ->
             // /other-app/index.html) from stranding the user on ERR_HTTP_RESPONSE_CODE_FAILURE.
             postToMain {
-                onSecurityEventBlocked("path-traversal:$urlString (not found in ${manifest.appId} assets)")
+                onSecurityEventBlocked(
+                    "$urlString (not found in ${manifest.appId} assets)",
+                    SecurityBlockCategory.PATH_TRAVERSAL,
+                )
             }
             return true
         }
@@ -228,7 +232,7 @@ class SandboxWebViewClient(
  * are surfaced to the host security counter and Blocked Events Inspector.
  */
 class SandboxWebChromeClient(
-    private val onSecurityEventBlocked: (target: String) -> Unit,
+    private val onSecurityEventBlocked: (target: String, category: SecurityBlockCategory) -> Unit,
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
 ) : WebChromeClient() {
 
@@ -244,26 +248,26 @@ class SandboxWebChromeClient(
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
         if (disposed || consoleMessage == null) return false
-        val message = consoleMessage.message()
-        val securityTarget = when {
+        val message = consoleMessage.message().orEmpty()
+        val category = when {
             consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR &&
-                SandboxPolicy.isCspViolationConsoleMessage(message) -> "csp:$message"
+                SandboxPolicy.isCspViolationConsoleMessage(message) -> SecurityBlockCategory.CSP_POLICY
 
-            SandboxPolicy.isLocalResourceViolationConsoleMessage(message) -> "local-resource:$message"
+            SandboxPolicy.isLocalResourceViolationConsoleMessage(message) -> SecurityBlockCategory.LOCAL_RESOURCE
 
             else -> null
         }
 
-        if (securityTarget != null) {
+        if (category != null) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 if (!disposed) {
-                    onSecurityEventBlocked(securityTarget)
+                    onSecurityEventBlocked(message, category)
                 }
             } else {
                 mainHandler.postAtTime(
                     {
                         if (!disposed) {
-                            onSecurityEventBlocked(securityTarget)
+                            onSecurityEventBlocked(message, category)
                         }
                     },
                     callbackToken,

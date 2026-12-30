@@ -38,14 +38,24 @@ object SecurityEventClassifier {
         }
     }
 
+    private val INTERNAL_PREFIXES = listOf(
+        "csp:",
+        "path-traversal:",
+        "local-resource:",
+        "bridge:",
+        "nav:",
+    )
+
     fun cleanTarget(rawTarget: String): String {
-        return rawTarget
-            .removePrefix("csp:")
-            .removePrefix("path-traversal:")
-            .removePrefix("local-resource:")
-            .removePrefix("bridge:")
-            .removePrefix("nav:")
-            .trim()
+        val matchedPrefix = INTERNAL_PREFIXES.firstOrNull { prefix ->
+            rawTarget.startsWith(prefix, ignoreCase = true)
+        }
+        val stripped = if (matchedPrefix != null) {
+            rawTarget.substring(matchedPrefix.length)
+        } else {
+            rawTarget
+        }
+        return stripped.trim()
     }
 
     fun describe(rawTarget: String, category: SecurityBlockCategory): String {

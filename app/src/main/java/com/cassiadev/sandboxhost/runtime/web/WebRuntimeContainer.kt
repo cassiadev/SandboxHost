@@ -18,6 +18,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.runtime.MiniAppRuntimeHost
@@ -44,7 +45,7 @@ class WebRuntimeController(
     fun createAndLoadWebView(
         context: Context,
         onRuntimeReady: (appId: String) -> Unit,
-        onSecurityEventBlocked: (target: String) -> Unit,
+        onSecurityEventBlocked: (target: String, category: SecurityBlockCategory) -> Unit,
         onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
         onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
     ): WebView {
@@ -65,9 +66,9 @@ class WebRuntimeController(
                 onRuntimeReady(appId)
             }
         }
-        val guardedSecurityBlocked: (String) -> Unit = { target ->
+        val guardedSecurityBlocked: (String, SecurityBlockCategory) -> Unit = { target, category ->
             if (!disposed && !rendererDead) {
-                onSecurityEventBlocked(target)
+                onSecurityEventBlocked(target, category)
             }
         }
         val guardedCapabilityRequested: (String, String, String) -> Unit = { requestId, action, payload ->
@@ -83,7 +84,7 @@ class WebRuntimeController(
         )
         val bridgeAttached = messageBridge.attach(createdWebView)
         if (!bridgeAttached) {
-            guardedSecurityBlocked("bridge:web-message-listener-unsupported")
+            guardedSecurityBlocked("web-message-listener-unsupported", SecurityBlockCategory.BRIDGE_SECURITY)
         }
 
         val client = SandboxWebViewClient(
@@ -213,7 +214,7 @@ fun WebRuntimeContainer(
     onRuntimeHostAttached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeHostDetached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeReady: (appId: String) -> Unit,
-    onSecurityEventBlocked: (target: String) -> Unit,
+    onSecurityEventBlocked: (target: String, category: SecurityBlockCategory) -> Unit,
     onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
     onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
     modifier: Modifier = Modifier,
@@ -260,7 +261,9 @@ fun WebRuntimeContainer(
                 controller.createAndLoadWebView(
                     context = context,
                     onRuntimeReady = { appId -> latestOnRuntimeReady(appId) },
-                    onSecurityEventBlocked = { target -> latestOnSecurityEventBlocked(target) },
+                    onSecurityEventBlocked = { target, category ->
+                        latestOnSecurityEventBlocked(target, category)
+                    },
                     onCapabilityRequested = { requestId, action, payload ->
                         latestOnCapabilityRequested(requestId, action, payload)
                     },

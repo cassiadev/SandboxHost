@@ -65,6 +65,14 @@ class SecurityEventClassifierTest {
             SecurityEventClassifier.cleanTarget("csp:Refused to connect"),
         )
         assertEquals(
+            "Refused to connect",
+            SecurityEventClassifier.cleanTarget("CSP: Refused to connect "),
+        )
+        assertEquals(
+            "https://example.com/exfil",
+            SecurityEventClassifier.cleanTarget("Nav:https://example.com/exfil"),
+        )
+        assertEquals(
             "../qa-lab-b/index.html",
             SecurityEventClassifier.cleanTarget("path-traversal:../qa-lab-b/index.html"),
         )

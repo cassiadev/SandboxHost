@@ -16,6 +16,7 @@ import com.cassiadev.sandboxhost.capability.PendingImageEntry
 import com.cassiadev.sandboxhost.capability.PendingImageStore
 import com.cassiadev.sandboxhost.contract.HostIntent
 import com.cassiadev.sandboxhost.contract.MiniAppPhase
+import com.cassiadev.sandboxhost.contract.SecurityBlockCategory
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.presentation.HostViewModel
 import com.cassiadev.sandboxhost.registry.BuiltInMiniAppRegistry
@@ -139,13 +140,22 @@ class HostScreenTest {
 
         composeRule.runOnUiThread {
             viewModel.onIntent(
-                HostIntent.SecurityEventBlocked("csp:Refused to connect to 'https://example.com/exfil'"),
+                HostIntent.SecurityEventBlocked(
+                    target = "Refused to connect to 'https://example.com/exfil'",
+                    category = SecurityBlockCategory.CSP_POLICY,
+                ),
             )
             viewModel.onIntent(
-                HostIntent.SecurityEventBlocked("nav:intent://settings#Intent;end"),
+                HostIntent.SecurityEventBlocked(
+                    target = "intent://settings#Intent;end",
+                    category = SecurityBlockCategory.SCHEME_OR_NAVIGATION,
+                ),
             )
             viewModel.onIntent(
-                HostIntent.SecurityEventBlocked("path-traversal:https://qa-lab.sandboxhost.local/%252e%252e/qa-lab-b/index.html"),
+                HostIntent.SecurityEventBlocked(
+                    target = "https://qa-lab.sandboxhost.local/%252e%252e/qa-lab-b/index.html",
+                    category = SecurityBlockCategory.PATH_TRAVERSAL,
+                ),
             )
         }
 
