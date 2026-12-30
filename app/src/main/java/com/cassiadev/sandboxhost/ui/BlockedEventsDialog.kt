@@ -73,6 +73,14 @@ private val BADGE_SHAPE = RoundedCornerShape(6.dp)
 private val PILL_SHAPE = RoundedCornerShape(999.dp)
 private val TIMESTAMP_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
+internal object BlockedEventsTestTags {
+    const val FRONT_TITLE = "blocked_front_title"
+    fun card(eventId: Long): String = "blocked_card_$eventId"
+    fun titleBar(eventId: Long): String = "blocked_title_bar_$eventId"
+    fun dismiss(eventId: Long): String = "blocked_dismiss_$eventId"
+    fun chip(eventId: Long): String = "blocked_chip_$eventId"
+}
+
 @Composable
 fun BlockedEventsDialog(
     events: List<BlockedSecurityEvent>,
@@ -340,7 +348,6 @@ private fun StackedSecurityWindowCard(
         modifier = Modifier
             .fillMaxWidth()
             .height(FRONT_CARD_HEIGHT)
-            .testTag("blocked_card_${event.id}")
             .zIndex((maxDepth - depth).toFloat())
             .graphicsLayer {
                 val dragX = dragOffsetX.value
@@ -354,6 +361,7 @@ private fun StackedSecurityWindowCard(
                     alpha = (1f - abs(dragX) / (dismissThresholdPx * 4f)).coerceIn(0.45f, 1f)
                 }
             }
+            .testTag(BlockedEventsTestTags.card(event.id))
             .then(gestureModifier),
         shape = CARD_SHAPE,
         border = BorderStroke(
@@ -369,7 +377,9 @@ private fun StackedSecurityWindowCard(
             // Task-Manager Window Title Bar (always visible even when stacked behind!)
             Surface(
                 color = accentColor.copy(alpha = if (isFront) 0.2f else 0.14f),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(BlockedEventsTestTags.titleBar(event.id)),
             ) {
                 Row(
                     modifier = Modifier
@@ -402,14 +412,14 @@ private fun StackedSecurityWindowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .then(if (isFront) Modifier.testTag("blocked_front_title") else Modifier),
+                            .then(if (isFront) Modifier.testTag(BlockedEventsTestTags.FRONT_TITLE) else Modifier),
                     )
 
                     Surface(
                         onClick = onDismiss,
                         shape = PILL_SHAPE,
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                        modifier = Modifier.testTag("blocked_dismiss_${event.id}"),
+                        modifier = Modifier.testTag(BlockedEventsTestTags.dismiss(event.id)),
                     ) {
                         Text(
                             text = "✕",
@@ -510,7 +520,7 @@ private fun BlockedWindowSelectorStrip(
                 FilterChip(
                     selected = event.id == frontEventId,
                     onClick = { onSelectEvent(event.id) },
-                    modifier = Modifier.testTag("blocked_chip_${event.id}"),
+                    modifier = Modifier.testTag(BlockedEventsTestTags.chip(event.id)),
                     label = {
                         Text(
                             text = "#${event.id} ${event.category.displayLabel}",

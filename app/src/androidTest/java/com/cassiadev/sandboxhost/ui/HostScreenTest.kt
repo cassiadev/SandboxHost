@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.cassiadev.sandboxhost.capability.CapabilityDispatcher
 import com.cassiadev.sandboxhost.capability.InMemoryKeyValueStore
@@ -40,6 +41,13 @@ class HostScreenTest {
         )
     }
 
+    private fun waitUntilAppRunning(viewModel: HostViewModel, expectedAppId: String) {
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            val phase = viewModel.uiState.value.phase
+            phase is MiniAppPhase.Running && phase.manifest.appId == expectedAppId
+        }
+    }
+
     @Test
     fun launcherShowsBuiltInAppsNavigatesToUnsupportedRnAndReturnsHome() {
         val viewModel = createTestViewModel()
@@ -51,20 +59,69 @@ class HostScreenTest {
         }
 
         composeRule.onNodeWithText("미니앱 샌드박스 런처").assertIsDisplayed()
-        composeRule.onNodeWithTag("top_phase_badge").assertTextContains("대기")
-        composeRule.onNodeWithTag("launcher_card_qa-lab").assertIsDisplayed()
-        composeRule.onNodeWithTag("launcher_card_qa-lab-b").assertIsDisplayed()
-        composeRule.onNodeWithTag("launcher_card_rn-demo-placeholder").assertIsDisplayed()
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("대기")
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("qa-lab")).assertIsDisplayed()
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("qa-lab-b")).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("rn-demo-placeholder"))
+            .performScrollTo()
+            .assertIsDisplayed()
 
         // Launch Phase 2 RN placeholder -> UnsupportedRuntime UI
-        composeRule.onNodeWithTag("launcher_card_rn-demo-placeholder").performClick()
-        composeRule.onNodeWithTag("top_phase_badge").assertTextContains("미지원 런타임")
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("rn-demo-placeholder")).performClick()
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("미지원 런타임")
         composeRule.onNodeWithText("Phase 2 예정 런타임 (REACT_NATIVE)").assertIsDisplayed()
 
         // Tap top home title -> returns to Idle launcher
-        composeRule.onNodeWithTag("top_home_title").performClick()
-        composeRule.onNodeWithTag("top_phase_badge").assertTextContains("대기")
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_HOME_TITLE).performClick()
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("대기")
         composeRule.onNodeWithText("미니앱 샌드박스 런처").assertIsDisplayed()
+    }
+
+    @Test
+    fun unsupportedRuntimeSwitchButtonLaunchesFallbackWebMiniApp() {
+        val viewModel = createTestViewModel()
+
+        composeRule.setContent {
+            SandboxHostTheme {
+                HostScreen(viewModel = viewModel)
+            }
+        }
+
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("rn-demo-placeholder"))
+            .performScrollTo()
+            .performClick()
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("미지원 런타임")
+
+        composeRule.onNodeWithTag(HostScreenTestTags.UNSUPPORTED_SWITCH_WEB_BUTTON).performClick()
+        waitUntilAppRunning(viewModel, expectedAppId = "qa-lab")
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("실행 중")
+    }
+
+    @Test
+    fun switchingMiniAppViaTopChipResetsBlockedCountAndLoadsNewApp() {
+        val viewModel = createTestViewModel()
+
+        composeRule.setContent {
+            SandboxHostTheme {
+                HostScreen(viewModel = viewModel)
+            }
+        }
+
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("qa-lab")).performClick()
+        waitUntilAppRunning(viewModel, expectedAppId = "qa-lab")
+
+        composeRule.runOnUiThread {
+            viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/exfil"))
+        }
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_BLOCKED_BADGE).assertTextContains("차단 1", substring = true)
+
+        composeRule.onNodeWithTag(HostScreenTestTags.topAppChip("qa-lab-b"))
+            .performScrollTo()
+            .performClick()
+        waitUntilAppRunning(viewModel, expectedAppId = "qa-lab-b")
+
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("실행 중")
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_BLOCKED_BADGE).assertTextContains("차단 0", substring = true)
     }
 
     @Test
@@ -77,10 +134,8 @@ class HostScreenTest {
             }
         }
 
-        composeRule.onNodeWithTag("launcher_card_qa-lab").performClick()
-        composeRule.waitUntil(timeoutMillis = 10_000) {
-            viewModel.uiState.value.phase is MiniAppPhase.Running
-        }
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("qa-lab")).performClick()
+        waitUntilAppRunning(viewModel, expectedAppId = "qa-lab")
 
         composeRule.runOnUiThread {
             viewModel.onIntent(
@@ -94,24 +149,24 @@ class HostScreenTest {
             )
         }
 
-        composeRule.onNodeWithTag("top_blocked_badge").assertTextContains("차단 3", substring = true)
-        composeRule.onNodeWithTag("top_blocked_badge").performClick()
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_BLOCKED_BADGE).assertTextContains("차단 3", substring = true)
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_BLOCKED_BADGE).performClick()
 
         composeRule.onNodeWithText("차단된 보안 이벤트").assertIsDisplayed()
         composeRule.onNodeWithText("3건").assertIsDisplayed()
-        composeRule.onNodeWithTag("blocked_front_title").assertTextContains("#3", substring = true)
+        composeRule.onNodeWithTag(BlockedEventsTestTags.FRONT_TITLE).assertTextContains("#3", substring = true)
 
         composeRule.onNodeWithText("다음 창 앞으로").performClick()
-        composeRule.onNodeWithTag("blocked_front_title").assertTextContains("#2", substring = true)
+        composeRule.onNodeWithTag(BlockedEventsTestTags.FRONT_TITLE).assertTextContains("#2", substring = true)
 
         composeRule.onNodeWithText("다음 창 앞으로").performClick()
-        composeRule.onNodeWithTag("blocked_front_title").assertTextContains("#1", substring = true)
+        composeRule.onNodeWithTag(BlockedEventsTestTags.FRONT_TITLE).assertTextContains("#1", substring = true)
 
         composeRule.onNodeWithText("모두 비우기").performClick()
         composeRule.onNodeWithText("0건").assertIsDisplayed()
 
         composeRule.onNodeWithText("닫기").performClick()
-        composeRule.onNodeWithTag("top_blocked_badge").assertTextContains("차단 0", substring = true)
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_BLOCKED_BADGE).assertTextContains("차단 0", substring = true)
     }
 
     @Test
@@ -124,10 +179,8 @@ class HostScreenTest {
             }
         }
 
-        composeRule.onNodeWithTag("launcher_card_qa-lab").performClick()
-        composeRule.waitUntil(timeoutMillis = 10_000) {
-            viewModel.uiState.value.phase is MiniAppPhase.Running
-        }
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("qa-lab")).performClick()
+        waitUntilAppRunning(viewModel, expectedAppId = "qa-lab")
 
         composeRule.runOnUiThread {
             viewModel.onIntent(
@@ -140,18 +193,18 @@ class HostScreenTest {
             )
         }
 
-        composeRule.onNodeWithTag("top_phase_badge").assertTextContains("크래시 격리")
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("크래시 격리")
         composeRule.onNodeWithText("미니앱 렌더러가 비정상 종료되었습니다").assertIsDisplayed()
         composeRule.onNodeWithText("didCrash=true · Simulated renderer OOM").assertIsDisplayed()
 
         val crashedGeneration = viewModel.uiState.value.runtimeGeneration
-        composeRule.onNodeWithTag("crash_recover_button").performClick()
+        composeRule.onNodeWithTag(HostScreenTestTags.CRASH_RECOVER_BUTTON).performClick()
 
         composeRule.waitUntil(timeoutMillis = 10_000) {
             val state = viewModel.uiState.value
             state.phase is MiniAppPhase.Running && state.runtimeGeneration == crashedGeneration + 1
         }
-        composeRule.onNodeWithTag("top_phase_badge").assertTextContains("실행 중")
+        composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("실행 중")
     }
 
     private class InMemoryPendingImageStore : PendingImageStore {

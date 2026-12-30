@@ -340,4 +340,70 @@ class HostViewModelTest {
         viewModel.onIntent(HostIntent.RecoverRuntime)
         assertEquals(3, viewModel.uiState.value.runtimeGeneration)
     }
+
+    @Test
+    fun launchingUnknownAppEmitsToastWithoutChangingCurrentPhase() = runTest(testDispatcher) {
+        viewModel.effects.test {
+            viewModel.onIntent(HostIntent.LaunchApp("does-not-exist"))
+
+            assertEquals(MiniAppPhase.Idle, viewModel.uiState.value.phase)
+            assertEquals(HostEffect.ShowToast("Unknown mini-app: does-not-exist"), awaitItem())
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun capabilityRequestWithoutActiveRuntimeReturnsNoActiveAppError() = runTest(testDispatcher) {
+        viewModel.effects.test {
+            viewModel.onIntent(
+                HostIntent.CapabilityRequested(
+                    requestId = "req-idle",
+                    action = CapabilityAction.STORAGE_GET,
+                    payload = """{"key":"k"}""",
+                ),
+            )
+
+            val reply = awaitItem() as HostEffect.DeliverCapabilityReply
+            assertEquals("req-idle", reply.requestId)
+            val replyJson = json.parseToJsonElement(reply.jsonResult).jsonObject
+            assertFalse(replyJson["ok"]!!.jsonPrimitive.boolean)
+            assertEquals("NO_ACTIVE_APP", replyJson["error"]!!.jsonObject["code"]!!.jsonPrimitive.content)
+            assertFalse(viewModel.uiState.value.isCapabilityBusy)
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun blockedEventsCapAtFiftyAndIgnoreUnknownBringToFrontIds() = runTest(testDispatcher) {
+        viewModel.onIntent(HostIntent.LaunchApp("qa-lab"))
+        viewModel.onIntent(HostIntent.RuntimeReady("qa-lab"))
+
+        repeat(55) { index ->
+            viewModel.onIntent(HostIntent.SecurityEventBlocked("https://evil.example/leak/$index"))
+        }
+
+        val state = viewModel.uiState.value
+        assertEquals(50, state.blockedRequestCount)
+        assertEquals(50, state.blockedEvents.size)
+        // Newest event (#55) sits at front; oldest retained is #6
+        assertEquals("https://evil.example/leak/54", state.blockedEvents.first().target)
+        assertEquals("https://evil.example/leak/5", state.blockedEvents.last().target)
+
+        val snapshotOrder = state.blockedEvents.map { it.id }
+        viewModel.onIntent(HostIntent.BringBlockedEventToFront(999_999L))
+        assertEquals(snapshotOrder, viewModel.uiState.value.blockedEvents.map { it.id })
+    }
+
+    @Test
+    fun runtimeTerminatedIsNoOpInIdleAndUnsupportedRuntimePhases() = runTest(testDispatcher) {
+        val reason = RuntimeTerminationReason(didCrash = true, detail = "Stray signal")
+
+        viewModel.onIntent(HostIntent.RuntimeTerminated(reason))
+        assertEquals(MiniAppPhase.Idle, viewModel.uiState.value.phase)
+
+        val rnDemo = registry.findById("rn-demo-placeholder")!!
+        viewModel.onIntent(HostIntent.LaunchApp("rn-demo-placeholder"))
+        viewModel.onIntent(HostIntent.RuntimeTerminated(reason))
+        assertEquals(MiniAppPhase.UnsupportedRuntime(rnDemo), viewModel.uiState.value.phase)
+    }
 }

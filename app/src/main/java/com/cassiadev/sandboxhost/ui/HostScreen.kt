@@ -64,6 +64,16 @@ import com.cassiadev.sandboxhost.presentation.HostViewModel
 import com.cassiadev.sandboxhost.runtime.MiniAppRuntimeHost
 import com.cassiadev.sandboxhost.runtime.web.WebRuntimeContainer
 
+internal object HostScreenTestTags {
+    const val TOP_HOME_TITLE = "top_home_title"
+    const val TOP_PHASE_BADGE = "top_phase_badge"
+    const val TOP_BLOCKED_BADGE = "top_blocked_badge"
+    const val CRASH_RECOVER_BUTTON = "crash_recover_button"
+    const val UNSUPPORTED_SWITCH_WEB_BUTTON = "unsupported_switch_web_button"
+    fun topAppChip(appId: String): String = "top_app_chip_$appId"
+    fun launcherCard(appId: String): String = "launcher_card_$appId"
+}
+
 private class RuntimeHostHolder {
     var current: MiniAppRuntimeHost? = null
 
@@ -279,7 +289,7 @@ private fun HostTopControlBar(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .testTag("top_home_title")
+                            .testTag(HostScreenTestTags.TOP_HOME_TITLE)
                             .then(
                                 if (canReturnHome) {
                                     Modifier.clickable(onClick = onReturnHome)
@@ -317,7 +327,7 @@ private fun HostTopControlBar(
                     FilterChip(
                         selected = selectedAppId == app.appId,
                         onClick = { onSelectApp(app.appId) },
-                        modifier = Modifier.testTag("top_app_chip_${app.appId}"),
+                        modifier = Modifier.testTag(HostScreenTestTags.topAppChip(app.appId)),
                         label = {
                             Text(
                                 text = "${app.title} [$runtimeTag]",
@@ -376,7 +386,7 @@ private fun PhaseStatusBadge(phase: MiniAppPhase) {
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
-                .testTag("top_phase_badge")
+                .testTag(HostScreenTestTags.TOP_PHASE_BADGE)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         )
     }
@@ -403,7 +413,7 @@ private fun BlockedCounterBadge(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
         color = containerColor,
-        modifier = Modifier.testTag("top_blocked_badge"),
+        modifier = Modifier.testTag(HostScreenTestTags.TOP_BLOCKED_BADGE),
     ) {
         Text(
             text = "차단 $count ▾",
@@ -497,7 +507,7 @@ private fun IdleLauncherView(
                 onClick = { onLaunchApp(app.appId) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("launcher_card_${app.appId}"),
+                    .testTag(HostScreenTestTags.launcherCard(app.appId)),
             ) {
                 Column(
                     modifier = Modifier
@@ -592,7 +602,7 @@ private fun CrashRecoveryOverlay(
                     onClick = onRecover,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("crash_recover_button"),
+                        .testTag(HostScreenTestTags.CRASH_RECOVER_BUTTON),
                 ) {
                     Text(text = "런타임 복구 (새 WebView로 재마운트)")
                 }
@@ -640,7 +650,7 @@ private fun UnsupportedRuntimeView(
                 ) {
                     OutlinedButton(
                         onClick = onSwitchToQaLab,
-                        modifier = Modifier.testTag("unsupported_switch_web_button"),
+                        modifier = Modifier.testTag(HostScreenTestTags.UNSUPPORTED_SWITCH_WEB_BUTTON),
                     ) {
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(text = "QA Lab (WEB_HTML) 열기")
