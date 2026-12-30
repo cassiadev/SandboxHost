@@ -66,6 +66,16 @@ import com.cassiadev.sandboxhost.runtime.web.WebRuntimeContainer
 
 private class RuntimeHostHolder {
     var current: MiniAppRuntimeHost? = null
+
+    fun attach(host: MiniAppRuntimeHost) {
+        current = host
+    }
+
+    fun detach(host: MiniAppRuntimeHost) {
+        if (current === host) {
+            current = null
+        }
+    }
 }
 
 @Composable
@@ -211,7 +221,8 @@ fun HostScreen(
                             isLoading = isLoading,
                             isMounted = mountedAppId == manifest.appId,
                             mountGeneration = mountGeneration,
-                            onRuntimeHostChanged = { host -> runtimeHostHolder.current = host },
+                            onRuntimeHostAttached = runtimeHostHolder::attach,
+                            onRuntimeHostDetached = runtimeHostHolder::detach,
                             onRuntimeReady = { appId ->
                                 viewModel.onIntent(HostIntent.RuntimeReady(appId))
                             },
@@ -410,7 +421,8 @@ private fun RuntimeCartridgeHost(
     isLoading: Boolean,
     isMounted: Boolean,
     mountGeneration: Int,
-    onRuntimeHostChanged: (MiniAppRuntimeHost?) -> Unit,
+    onRuntimeHostAttached: (MiniAppRuntimeHost) -> Unit,
+    onRuntimeHostDetached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeReady: (appId: String) -> Unit,
     onSecurityEventBlocked: (target: String) -> Unit,
     onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
@@ -424,7 +436,8 @@ private fun RuntimeCartridgeHost(
                     WebRuntimeContainer(
                         manifest = manifest,
                         remountGeneration = mountGeneration,
-                        onRuntimeHostChanged = onRuntimeHostChanged,
+                        onRuntimeHostAttached = onRuntimeHostAttached,
+                        onRuntimeHostDetached = onRuntimeHostDetached,
                         onRuntimeReady = onRuntimeReady,
                         onSecurityEventBlocked = onSecurityEventBlocked,
                         onCapabilityRequested = onCapabilityRequested,

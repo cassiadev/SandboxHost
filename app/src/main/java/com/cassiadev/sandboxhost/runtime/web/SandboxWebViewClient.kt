@@ -3,6 +3,7 @@ package com.cassiadev.sandboxhost.runtime.web
 import android.content.res.AssetManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -34,6 +35,11 @@ class SandboxWebViewClient(
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
 ) : WebViewClient() {
 
+    private val callbackToken = Any()
+
+    @Volatile
+    private var disposed: Boolean = false
+
     private val assetLoader: WebViewAssetLoader = WebViewAssetLoader.Builder()
         .setDomain(SandboxPolicy.allowedHost(manifest.appId))
         .setHttpAllowed(false)
@@ -59,8 +65,17 @@ class SandboxWebViewClient(
             return forbiddenResponse()
         }
 
+        // Normalize explicit default HTTPS port :443 so WebViewAssetLoader authority matching aligns with SandboxPolicy.
+        val lookupUri = if (request.url.port == 443) {
+            request.url.buildUpon()
+                .encodedAuthority(SandboxPolicy.allowedHost(manifest.appId))
+                .build()
+        } else {
+            request.url
+        }
+
         // Never return null: falling back to the real network would leak DNS or allow bypass.
-        val response = assetLoader.shouldInterceptRequest(request.url)
+        val response = assetLoader.shouldInterceptRequest(lookupUri)
         if (response == null) {
             postToMain { onSecurityEventBlocked(urlString) }
             return forbiddenResponse()
@@ -123,6 +138,11 @@ class SandboxWebViewClient(
         return true
     }
 
+    fun dispose() {
+        disposed = true
+        mainHandler.removeCallbacksAndMessages(callbackToken)
+    }
+
     private fun assetExists(assetPath: String): Boolean {
         return try {
             assetManager.open(assetPath).use { true }
@@ -132,10 +152,21 @@ class SandboxWebViewClient(
     }
 
     private fun postToMain(block: () -> Unit) {
+        if (disposed) return
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            block()
+            if (!disposed) {
+                block()
+            }
         } else {
-            mainHandler.post(block)
+            mainHandler.postAtTime(
+                {
+                    if (!disposed) {
+                        block()
+                    }
+                },
+                callbackToken,
+                SystemClock.uptimeMillis(),
+            )
         }
     }
 
@@ -201,8 +232,18 @@ class SandboxWebChromeClient(
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
 ) : WebChromeClient() {
 
+    private val callbackToken = Any()
+
+    @Volatile
+    private var disposed: Boolean = false
+
+    fun dispose() {
+        disposed = true
+        mainHandler.removeCallbacksAndMessages(callbackToken)
+    }
+
     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-        if (consoleMessage == null) return false
+        if (disposed || consoleMessage == null) return false
         val message = consoleMessage.message()
         val securityTarget = when {
             consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR &&
@@ -215,9 +256,19 @@ class SandboxWebChromeClient(
 
         if (securityTarget != null) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                onSecurityEventBlocked(securityTarget)
+                if (!disposed) {
+                    onSecurityEventBlocked(securityTarget)
+                }
             } else {
-                mainHandler.post { onSecurityEventBlocked(securityTarget) }
+                mainHandler.postAtTime(
+                    {
+                        if (!disposed) {
+                            onSecurityEventBlocked(securityTarget)
+                        }
+                    },
+                    callbackToken,
+                    SystemClock.uptimeMillis(),
+                )
             }
         }
         return false

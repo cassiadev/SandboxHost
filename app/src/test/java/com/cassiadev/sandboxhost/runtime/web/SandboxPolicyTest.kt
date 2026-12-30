@@ -50,6 +50,18 @@ class SandboxPolicyTest {
             "miniapps/qa-lab/assets/app.js",
             SandboxPolicy.resolveAssetPath(qaLabManifest, "assets/app.js"),
         )
+        assertEquals(
+            "miniapps/qa-lab/assets/app+v2.js",
+            SandboxPolicy.resolveAssetPath(qaLabManifest, "assets/app+v2.js"),
+        )
+        assertEquals(
+            "miniapps/qa-lab/assets/my file.png",
+            SandboxPolicy.resolveAssetPath(qaLabManifest, "assets/my%20file.png"),
+        )
+        assertEquals(
+            "miniapps/qa-lab/assets/한글.js",
+            SandboxPolicy.resolveAssetPath(qaLabManifest, "assets/%ED%95%9C%EA%B8%80.js"),
+        )
     }
 
     @Test
@@ -60,8 +72,18 @@ class SandboxPolicyTest {
             "sub/../../qa-lab-b/index.html",
             "%2e%2e/qa-lab-b/index.html",
             "%252e%252e/qa-lab-b/index.html",
+            "%25252e%25252e/qa-lab-b/index.html",
+            "%25252525252e%25252525252e/qa-lab-b/index.html",
+            "/index.html%3F/../qa-lab-b/index.html",
+            "/index.html%23/../qa-lab-b/index.html",
+            "/%23/../qa-lab-b/index.html",
+            "/index.html%3Ffoo=bar",
+            "assets/%2f..%2fqa-lab-b/index.html",
+            "assets/%5c..%5cqa-lab-b/index.html",
+            "assets/bad%ZZ.js",
             "..\\qa-lab-b\\index.html",
             "index.html\u0000.png",
+            "index.html%00.png",
             "./index.html",
             "a//b.html",
         )

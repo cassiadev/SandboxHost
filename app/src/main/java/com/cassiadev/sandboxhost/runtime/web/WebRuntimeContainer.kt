@@ -33,7 +33,11 @@ class WebRuntimeController(
 
     private var webView: WebView? = null
     private var bridge: WebMessageBridge? = null
+    private var webViewClient: SandboxWebViewClient? = null
+    private var webChromeClient: SandboxWebChromeClient? = null
+    @Volatile
     private var disposed: Boolean = false
+    @Volatile
     private var rendererDead: Boolean = false
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -56,30 +60,53 @@ class WebRuntimeController(
             configureHardenedSettings(this)
         }
 
+        val guardedRuntimeReady: (String) -> Unit = { appId ->
+            if (!disposed && !rendererDead) {
+                onRuntimeReady(appId)
+            }
+        }
+        val guardedSecurityBlocked: (String) -> Unit = { target ->
+            if (!disposed && !rendererDead) {
+                onSecurityEventBlocked(target)
+            }
+        }
+        val guardedCapabilityRequested: (String, String, String) -> Unit = { requestId, action, payload ->
+            if (!disposed && !rendererDead) {
+                onCapabilityRequested(requestId, action, payload)
+            }
+        }
+
         val messageBridge = WebMessageBridge(
             appId = manifest.appId,
-            onCapabilityRequested = onCapabilityRequested,
-            onSecurityEventBlocked = onSecurityEventBlocked,
+            onCapabilityRequested = guardedCapabilityRequested,
+            onSecurityEventBlocked = guardedSecurityBlocked,
         )
         messageBridge.attach(createdWebView)
 
-        createdWebView.webViewClient = SandboxWebViewClient(
+        val client = SandboxWebViewClient(
             manifest = manifest,
             assetManager = context.assets,
-            onRuntimeReady = onRuntimeReady,
-            onSecurityEventBlocked = onSecurityEventBlocked,
+            onRuntimeReady = guardedRuntimeReady,
+            onSecurityEventBlocked = guardedSecurityBlocked,
             onRuntimeTerminated = { reason ->
-                rendererDead = true
-                messageBridge.clearPendingReplies()
-                onRuntimeTerminated(reason)
+                if (!disposed && !rendererDead) {
+                    rendererDead = true
+                    messageBridge.clearPendingReplies()
+                    onRuntimeTerminated(reason)
+                }
             },
         )
-        createdWebView.webChromeClient = SandboxWebChromeClient(
-            onSecurityEventBlocked = onSecurityEventBlocked,
+        val chromeClient = SandboxWebChromeClient(
+            onSecurityEventBlocked = guardedSecurityBlocked,
         )
+
+        createdWebView.webViewClient = client
+        createdWebView.webChromeClient = chromeClient
 
         webView = createdWebView
         bridge = messageBridge
+        webViewClient = client
+        webChromeClient = chromeClient
 
         createdWebView.loadUrl(SandboxPolicy.entryUrl(manifest))
         return createdWebView
@@ -111,14 +138,22 @@ class WebRuntimeController(
     }
 
     override fun dispose() {
-        if (disposed && webView == null && bridge == null) return
+        if (disposed && webView == null && bridge == null && webViewClient == null && webChromeClient == null) {
+            return
+        }
         disposed = true
 
         val activeBridge = bridge
         val activeWebView = webView
+        val activeClient = webViewClient
+        val activeChromeClient = webChromeClient
         bridge = null
         webView = null
+        webViewClient = null
+        webChromeClient = null
 
+        activeClient?.dispose()
+        activeChromeClient?.dispose()
         activeBridge?.detach(activeWebView)
 
         if (activeWebView != null) {
@@ -153,7 +188,13 @@ class WebRuntimeController(
             builtInZoomControls = false
             displayZoomControls = false
         }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(target, false)
+        // Disable all cookies (not only 3rd-party) because `sandboxhost.local` is not on the PSL;
+        // otherwise one mini-app could set `Domain=sandboxhost.local` cookies readable by sibling mini-apps.
+        CookieManager.getInstance().apply {
+            setAcceptCookie(false)
+            setAcceptThirdPartyCookies(target, false)
+            removeAllCookies(null)
+        }
     }
 }
 
@@ -166,14 +207,16 @@ class WebRuntimeController(
 fun WebRuntimeContainer(
     manifest: MiniAppManifest,
     remountGeneration: Int,
-    onRuntimeHostChanged: (MiniAppRuntimeHost?) -> Unit,
+    onRuntimeHostAttached: (MiniAppRuntimeHost) -> Unit,
+    onRuntimeHostDetached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeReady: (appId: String) -> Unit,
     onSecurityEventBlocked: (target: String) -> Unit,
     onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
     onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val latestOnRuntimeHostChanged by rememberUpdatedState(onRuntimeHostChanged)
+    val latestOnRuntimeHostAttached by rememberUpdatedState(onRuntimeHostAttached)
+    val latestOnRuntimeHostDetached by rememberUpdatedState(onRuntimeHostDetached)
     val latestOnRuntimeReady by rememberUpdatedState(onRuntimeReady)
     val latestOnSecurityEventBlocked by rememberUpdatedState(onSecurityEventBlocked)
     val latestOnCapabilityRequested by rememberUpdatedState(onCapabilityRequested)
@@ -185,8 +228,15 @@ fun WebRuntimeContainer(
             WebRuntimeController(manifest)
         }
 
+        DisposableEffect(controller) {
+            latestOnRuntimeHostAttached(controller)
+            onDispose {
+                controller.dispose()
+                latestOnRuntimeHostDetached(controller)
+            }
+        }
+
         DisposableEffect(controller, lifecycleOwner) {
-            latestOnRuntimeHostChanged(controller)
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> controller.onHostResume()
@@ -198,8 +248,6 @@ fun WebRuntimeContainer(
 
             onDispose {
                 lifecycleOwner.lifecycle.removeObserver(observer)
-                controller.dispose()
-                latestOnRuntimeHostChanged(null)
             }
         }
 

@@ -1,8 +1,8 @@
 package com.cassiadev.sandboxhost.runtime.web
 
 import com.cassiadev.sandboxhost.model.MiniAppManifest
+import java.io.ByteArrayOutputStream
 import java.net.URI
-import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 /**
@@ -18,6 +18,7 @@ object SandboxPolicy {
     const val CSP_HEADER_VALUE =
         "default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none';"
 
+    private const val MAX_DECODE_PASSES = 4
     private val DNS_SAFE_APP_ID_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
     fun allowedHost(appId: String): String {
@@ -53,11 +54,14 @@ object SandboxPolicy {
     fun resolveAssetPath(manifest: MiniAppManifest, requestedPath: String): String? {
         if (containsDangerousRawChars(requestedPath)) return null
 
-        val decodedPath = decodePathSafely(requestedPath) ?: return null
-        if (containsDangerousRawChars(decodedPath)) return null
+        // Strip query/fragment before percent-decoding so %3F / %23 cannot truncate trailing traversal segments.
+        val rawPathOnly = requestedPath.substringBefore('?').substringBefore('#')
+        val decodedPath = decodePathSafely(rawPathOnly) ?: return null
+        if (containsDangerousRawChars(decodedPath) || decodedPath.contains('?') || decodedPath.contains('#')) {
+            return null
+        }
 
-        val trimmedPath = decodedPath.substringBefore('?').substringBefore('#')
-        val relative = trimmedPath.trimStart('/')
+        val relative = decodedPath.trimStart('/')
         val effectiveRelative = if (relative.isEmpty()) {
             entryFileName(manifest.entryPoint)
         } else {
@@ -177,13 +181,40 @@ object SandboxPolicy {
     }
 
     private fun decodePathSafely(path: String): String? {
-        return try {
-            // Decode twice to catch double-encoded traversal (%252e%252e)
-            val once = URLDecoder.decode(path, StandardCharsets.UTF_8.name())
-            URLDecoder.decode(once, StandardCharsets.UTF_8.name())
-        } catch (_: IllegalArgumentException) {
-            null
+        var current = path
+        repeat(MAX_DECODE_PASSES) {
+            if (containsDangerousRawChars(current)) return null
+            if (!current.contains('%')) return current
+            val decoded = percentDecodeOnce(current) ?: return null
+            if (decoded == current) return current
+            current = decoded
         }
+        return if (current.contains('%') || containsDangerousRawChars(current)) null else current
+    }
+
+    /**
+     * RFC 3986 percent-decoder for URL paths. Unlike [java.net.URLDecoder], preserves `+` literally
+     * and fails closed (`null`) on malformed escape sequences.
+     */
+    private fun percentDecodeOnce(value: String): String? {
+        val output = ByteArrayOutputStream(value.length)
+        var index = 0
+        while (index < value.length) {
+            val ch = value[index]
+            if (ch == '%') {
+                if (index + 2 >= value.length) return null
+                val hi = Character.digit(value[index + 1], 16)
+                val lo = Character.digit(value[index + 2], 16)
+                if (hi == -1 || lo == -1) return null
+                output.write((hi shl 4) or lo)
+                index += 3
+            } else {
+                val utf8Bytes = ch.toString().toByteArray(StandardCharsets.UTF_8)
+                output.write(utf8Bytes)
+                index += 1
+            }
+        }
+        return output.toString(StandardCharsets.UTF_8.name())
     }
 
     private fun parseUri(urlString: String): URI? {
