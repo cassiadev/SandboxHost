@@ -8,7 +8,7 @@
 - **주의**: Phase 1에서는 React Native, Node, NDK 관련 의존성을 절대 추가하지 말 것. 단, 아키텍처와 계약(Contract)은 Phase 2 런타임이 플러그인처럼 자연스럽게 붙을 수 있도록 런타임 중립적으로 설계할 것.
 
 ## 2. 기술 스택 및 아키텍처 제약 (필수)
-- **플랫폼**: Android Native (Kotlin, Jetpack Compose, Coroutines/Flow, minSdk 26 / targetSdk 35+)
+- **플랫폼**: Android Native (Kotlin, Jetpack Compose, Coroutines/Flow, minSdk 29 / targetSdk 35+)
 - **아키텍처**: 순정 **MVI** (`StateFlow` + `Channel` 직접 구현, Orbit/Mavericks 등 외부 MVI 라이브러리 금지)
     - 단방향 흐름: `HostIntent` -> `HostViewModel` (순수 reducer) -> `HostUiState` / `HostEffect`
     - **엄격한 의존성 경계**: `model`, `contract`, `presentation`, `registry`, `capability` 패키지 내부에는 `android.webkit.*` (및 추후 `com.facebook.react.*`) import를 일절 금지함.
@@ -23,7 +23,7 @@
     - Git 브랜치 규칙 유지 (AI 도구명 접두사 금지)
 
 ## 3. 패키지 구조
-com.sandboxhost
+com.cassiadev.sandboxhost
 ├── model/
 │   └── MiniAppManifest.kt            # RuntimeType, MiniAppManifest, RuntimeTerminationReason
 ├── registry/

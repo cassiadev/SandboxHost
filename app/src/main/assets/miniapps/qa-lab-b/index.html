@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SandboxHost QA Lab B</title>
+  <style>
+    :root {
+      --bg: #042f2e;
+      --card: #134e4a;
+      --border: #0f766e;
+      --text: #f0fdfa;
+      --muted: #99f6e4;
+      --primary: #14b8a6;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    h2 { margin: 0 0 8px; font-size: 15px; color: #5eead4; }
+    p.desc { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+    .meta-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .pill {
+      display: inline-block;
+      padding: 4px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #115e59;
+      color: #ccfbf1;
+      word-break: break-all;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input[type="text"] {
+      width: 100%;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      border-radius: 8px;
+      border: 1px solid #0d9488;
+      background: #042f2e;
+      color: var(--text);
+      font-size: 14px;
+    }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button {
+      appearance: none;
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #042f2e;
+      background: var(--primary);
+      cursor: pointer;
+    }
+    button.warn { background: var(--warn); color: #ffffff; }
+    button.secondary { background: #0f766e; color: #f0fdfa; }
+    pre#log {
+      margin: 0;
+      padding: 10px;
+      background: #022c22;
+      border: 1px solid #0f766e;
+      border-radius: 8px;
+      color: #ccfbf1;
+      font-size: 11px;
+      max-height: 240px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .result-box {
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 8px;
+      background: #022c22;
+      border: 1px solid #0f766e;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <h1>QA Lab B (Mini-App B — 격리 교차 검증)</h1>
+  <div class="meta-bar">
+    <span class="pill" id="originPill">origin: ...</span>
+    <span class="pill" id="bridgePill">bridge: ...</span>
+  </div>
+
+  <section class="card">
+    <h2>1. 네임스페이스 스토리지 교차 격리 검증</h2>
+    <p class="desc">
+      <b>QA Lab (A)</b>에서 저장한 키(기본값: <code>shared_secret</code>)를 <b>QA Lab B</b>에서 읽어 <code>found: false, value: null</code>이 반환되는지 확인합니다.
+      또한 B에서 같은 키로 저장해도 A의 값은 덮어쓰지 않습니다.
+    </p>
+    <label for="storageKey">Key</label>
+    <input type="text" id="storageKey" value="shared_secret" />
+    <label for="storageValue">QA Lab B 전용 Value</label>
+    <input type="text" id="storageValue" value="secret-owned-by-qa-lab-B" />
+    <div class="btn-row">
+      <button id="btnReadKey">A의 키 읽기 시도 (STORAGE_GET)</button>
+      <button class="secondary" id="btnWriteB">B 네임스페이스 저장 (STORAGE_SET)</button>
+      <button class="secondary" id="btnToastB">SHOW_TOAST</button>
+    </div>
+    <div class="result-box" id="isolationSummary">아직 조회하지 않았습니다.</div>
+  </section>
+
+  <section class="card">
+    <h2>2. 크로스 앱 가상 Origin 차단 검증</h2>
+    <p class="desc">
+      <code>qa-lab-b.sandboxhost.local</code>에서 다른 미니앱(<code>qa-lab.sandboxhost.local</code>) 리소스 접근이 차단되는지 확인합니다.
+    </p>
+    <div class="btn-row">
+      <button class="warn" id="btnCrossOriginFetch">QA Lab (A) Origin fetch 시도</button>
+      <button class="warn" id="btnCrossOriginNav">QA Lab (A) Origin 이동 시도</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>실행 로그</h2>
+    <pre id="log"></pre>
+  </section>
+
+  <script>
+    (function () {
+      const logEl = document.getElementById("log");
+      const originPill = document.getElementById("originPill");
+      const bridgePill = document.getElementById("bridgePill");
+      const summaryEl = document.getElementById("isolationSummary");
+      const pendingRequests = new Map();
+      let reqCounter = 0;
+
+      function appendLog(tag, message) {
+        const now = new Date().toTimeString().slice(0, 8);
+        logEl.textContent = `[${now}] [${tag}] ${message}\n` + logEl.textContent;
+      }
+
+      originPill.textContent = `origin: ${window.location.origin}`;
+      const hasBridge = typeof window.SandboxHostBridge !== "undefined";
+      bridgePill.textContent = hasBridge ? "bridge: SandboxHostBridge OK" : "bridge: MISSING";
+
+      if (hasBridge) {
+        window.SandboxHostBridge.onmessage = function (event) {
+          try {
+            const reply = JSON.parse(event.data);
+            appendLog("REPLY", JSON.stringify(reply));
+            const resolver = pendingRequests.get(reply.requestId);
+            if (resolver) {
+              pendingRequests.delete(reply.requestId);
+              resolver(reply);
+            }
+          } catch (err) {
+            appendLog("REPLY_ERR", String(err));
+          }
+        };
+      }
+
+      function invokeCapability(action, payload) {
+        return new Promise((resolve, reject) => {
+          if (typeof window.SandboxHostBridge === "undefined") {
+            reject(new Error("SandboxHostBridge is not attached"));
+            return;
+          }
+          const requestId = `qa-lab-b-${Date.now()}-${++reqCounter}`;
+          pendingRequests.set(requestId, resolve);
+          appendLog("BRIDGE", `-> ${action} (${requestId})`);
+          window.SandboxHostBridge.postMessage(JSON.stringify({ requestId, action, payload }));
+        });
+      }
+
+      document.getElementById("btnReadKey").addEventListener("click", async () => {
+        const key = document.getElementById("storageKey").value;
+        try {
+          const reply = await invokeCapability("STORAGE_GET", { key });
+          if (reply.ok && reply.data) {
+            if (!reply.data.found) {
+              summaryEl.textContent = `격리 확인됨: '${key}' 키가 QA Lab B 네임스페이스에 없습니다 (found=false, value=null).`;
+            } else {
+              summaryEl.textContent = `조회 결과 (qa-lab-b 전용): ${key} = ${reply.data.value}`;
+            }
+          }
+        } catch (err) {
+          appendLog("ERR", String(err));
+        }
+      });
+
+      document.getElementById("btnWriteB").addEventListener("click", async () => {
+        const key = document.getElementById("storageKey").value;
+        const value = document.getElementById("storageValue").value;
+        try {
+          const reply = await invokeCapability("STORAGE_SET", { key, value });
+          if (reply.ok) {
+            summaryEl.textContent = `QA Lab B 네임스페이스에 '${key}' 저장 완료. QA Lab (A)로 돌아가 A 값이 그대로인지 확인하세요.`;
+          }
+        } catch (err) {
+          appendLog("ERR", String(err));
+        }
+      });
+
+      document.getElementById("btnToastB").addEventListener("click", async () => {
+        try {
+          await invokeCapability("SHOW_TOAST", {
+            message: "QA Lab B 네이티브 Toast 호출!",
+          });
+        } catch (err) {
+          appendLog("ERR", String(err));
+        }
+      });
+
+      document.getElementById("btnCrossOriginFetch").addEventListener("click", async () => {
+        const target = "https://qa-lab.sandboxhost.local/index.html";
+        appendLog("CROSS_APP", `fetch 시도: ${target}`);
+        try {
+          const res = await fetch(target);
+          appendLog("CROSS_APP_RES", `status=${res.status}`);
+        } catch (err) {
+          appendLog("BLOCKED", `크로스 앱 fetch 차단됨: ${err.message || err}`);
+        }
+      });
+
+      document.getElementById("btnCrossOriginNav").addEventListener("click", () => {
+        const target = "https://qa-lab.sandboxhost.local/index.html";
+        appendLog("CROSS_APP", `이동 시도: ${target}`);
+        window.location.href = target;
+      });
+
+      appendLog("INIT", `QA Lab B 준비 완료 (${window.location.origin})`);
+    })();
+  </script>
+</body>
+</html>

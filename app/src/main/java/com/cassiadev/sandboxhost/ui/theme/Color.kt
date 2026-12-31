@@ -1,4 +1,4 @@
-package com.example.sandboxhost.ui.theme
+package com.cassiadev.sandboxhost.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
