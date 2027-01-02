@@ -3,6 +3,7 @@ package com.cassiadev.sandboxhost.ui
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -215,6 +216,54 @@ class HostScreenTest {
             state.phase is MiniAppPhase.Running && state.runtimeGeneration == crashedGeneration + 1
         }
         composeRule.onNodeWithTag(HostScreenTestTags.TOP_PHASE_BADGE).assertTextContains("실행 중")
+    }
+
+    @Test
+    fun darkThemeMiniAppLaunchAndSwitchCompletesVisualCommitAndDismissesLoadingCover() {
+        val viewModel = createTestViewModel()
+
+        composeRule.setContent {
+            SandboxHostTheme(darkTheme = true, dynamicColor = false) {
+                HostScreen(viewModel = viewModel)
+            }
+        }
+
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("qa-lab")).performClick()
+        waitUntilAppRunning(viewModel, expectedAppId = "qa-lab")
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag(HostScreenTestTags.RUNTIME_LOADING_COVER)
+                .fetchSemanticsNodes()
+                .isEmpty()
+        }
+
+        composeRule.onNodeWithTag(HostScreenTestTags.topAppChip("qa-lab-b"))
+            .performScrollTo()
+            .performClick()
+        waitUntilAppRunning(viewModel, expectedAppId = "qa-lab-b")
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag(HostScreenTestTags.RUNTIME_LOADING_COVER)
+                .fetchSemanticsNodes()
+                .isEmpty()
+        }
+    }
+
+    @Test
+    fun lightThemeMiniAppLaunchCompletesVisualCommitAndDismissesLoadingCover() {
+        val viewModel = createTestViewModel()
+
+        composeRule.setContent {
+            SandboxHostTheme(darkTheme = false, dynamicColor = false) {
+                HostScreen(viewModel = viewModel)
+            }
+        }
+
+        composeRule.onNodeWithTag(HostScreenTestTags.launcherCard("qa-lab")).performClick()
+        waitUntilAppRunning(viewModel, expectedAppId = "qa-lab")
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag(HostScreenTestTags.RUNTIME_LOADING_COVER)
+                .fetchSemanticsNodes()
+                .isEmpty()
+        }
     }
 
     private class InMemoryPendingImageStore : PendingImageStore {
