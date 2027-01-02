@@ -80,6 +80,7 @@ import com.cassiadev.sandboxhost.presentation.HostViewModel
 import com.cassiadev.sandboxhost.runtime.MiniAppRuntimeHost
 import com.cassiadev.sandboxhost.runtime.web.HostWebThemePalette
 import com.cassiadev.sandboxhost.runtime.web.WebRuntimeContainer
+import com.cassiadev.sandboxhost.runtime.web.WebViewRuntimeWarmer
 import com.cassiadev.sandboxhost.ui.theme.LocalSandboxDarkTheme
 
 private const val RUNTIME_COVER_FADE_OUT_MS = 220
@@ -118,6 +119,13 @@ fun HostScreen(
     val context = LocalContext.current
     val runtimeHostHolder = remember { RuntimeHostHolder() }
     var showBlockedEventsDialog by rememberSaveable { mutableStateOf(false) }
+
+    // Pre-warm Chromium WebView on a background thread right after the first launcher frame
+    // so tapping the first web mini-app does not stall Compose animations on the Main Thread.
+    LaunchedEffect(context) {
+        withFrameNanos {}
+        WebViewRuntimeWarmer.warmUp(context.applicationContext)
+    }
 
     val fallbackWebAppId = remember(uiState.availableApps) {
         uiState.availableApps.firstOrNull { it.runtimeType == RuntimeType.WEB_HTML }?.appId ?: "qa-lab"
@@ -483,16 +491,7 @@ private fun RuntimeCartridgeHost(
             }
             val hostBackgroundColor = Color(hostThemePalette.opaqueBackgroundArgb)
             // Tracks per-composition WebView visual commit so rotation reloads keep the opaque cover.
-            var allowWebViewMount by remember(manifest.appId, mountGeneration) { mutableStateOf(false) }
             var isViewLoaded by remember(manifest.appId, mountGeneration) { mutableStateOf(false) }
-
-            // Present the opaque loading cover for a frame BEFORE WebView(context) runs so
-            // first-time Chromium initialization (~350ms on Main Thread) never freezes the previous screen.
-            LaunchedEffect(manifest.appId, mountGeneration) {
-                withFrameNanos {}
-                withFrameNanos {}
-                allowWebViewMount = true
-            }
 
             val shouldShowCover = isLoading || !isViewLoaded
 
@@ -501,29 +500,27 @@ private fun RuntimeCartridgeHost(
                     .fillMaxSize()
                     .background(hostBackgroundColor),
             ) {
-                if (allowWebViewMount) {
-                    WebRuntimeContainer(
-                        manifest = manifest,
-                        remountGeneration = mountGeneration,
-                        themePalette = hostThemePalette,
-                        onRuntimeHostAttached = onRuntimeHostAttached,
-                        onRuntimeHostDetached = onRuntimeHostDetached,
-                        onRuntimeReady = { appId ->
-                            if (appId == manifest.appId) {
-                                isViewLoaded = true
-                            }
-                            onRuntimeReady(appId)
-                        },
-                        onSecurityEventBlocked = onSecurityEventBlocked,
-                        onCapabilityRequested = onCapabilityRequested,
-                        onRuntimeTerminated = onRuntimeTerminated,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                WebRuntimeContainer(
+                    manifest = manifest,
+                    remountGeneration = mountGeneration,
+                    themePalette = hostThemePalette,
+                    onRuntimeHostAttached = onRuntimeHostAttached,
+                    onRuntimeHostDetached = onRuntimeHostDetached,
+                    onRuntimeReady = { appId ->
+                        if (appId == manifest.appId) {
+                            isViewLoaded = true
+                        }
+                        onRuntimeReady(appId)
+                    },
+                    onSecurityEventBlocked = onSecurityEventBlocked,
+                    onCapabilityRequested = onCapabilityRequested,
+                    onRuntimeTerminated = onRuntimeTerminated,
+                    modifier = Modifier.fillMaxSize(),
+                )
 
                 // Instant opaque cover matches WebView & HTML background pixel-for-pixel.
-                // Appears immediately before WebView creation and fades out over 220ms once the
-                // first visual frame is committed by Chromium.
+                // Mounts WebView immediately so the top progress bar glides smoothly after
+                // first-time AwContents setup without a mid-spin center indicator stutter.
                 val coverTouchBlocker = if (shouldShowCover) {
                     Modifier.pointerInput(Unit) {
                         awaitPointerEventScope {
@@ -557,21 +554,12 @@ private fun RuntimeCartridgeHost(
                                 .fillMaxWidth()
                                 .align(Alignment.TopCenter),
                         )
-                        Column(
+                        Text(
+                            text = "${manifest.title} 준비 중...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.5.dp,
-                            )
-                            Text(
-                                text = "${manifest.title} 준비 중...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        )
                     }
                 }
             }
