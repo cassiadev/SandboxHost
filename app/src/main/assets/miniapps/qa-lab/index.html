@@ -3,27 +3,108 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>SandboxHost QA Lab</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --card: #1e293b;
-      --border: #334155;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --primary: #6366f1;
-      --primary-hover: #4f46e5;
-      --danger: #ef4444;
-      --warn: #f59e0b;
-      --ok: #10b981;
+      color-scheme: light dark;
+      --bg: var(--host-bg, #f8fafc);
+      --card: var(--host-surface, #ffffff);
+      --well: var(--host-well, #eef2f6);
+      --border: var(--host-border, #cbd5e1);
+      --text: var(--host-text, #0f172a);
+      --muted: var(--host-text-muted, #475569);
+      --primary: var(--host-primary, #4338ca);
+      --on-primary: var(--host-on-primary, #ffffff);
+      --pill-bg: var(--host-primary-container, #e0e7ff);
+      --pill-text: var(--host-on-primary-container, #1e1b4b);
+      --heading-accent: var(--host-primary, #4338ca);
+      --secondary-btn-bg: #475569;
+      --secondary-btn-text: #ffffff;
+      --warn-btn-bg: #b45309;
+      --danger-btn-bg: #dc2626;
+      --ok-btn-bg: #047857;
+      --pill-ok-bg: #dcfce7;
+      --pill-ok-text: #166534;
+      --pill-bad-bg: #fee2e2;
+      --pill-bad-text: #991b1b;
+      --result-ok-bg: #f0fdf4;
+      --result-ok-border: #16a34a;
+      --result-ok-text: #166534;
+      --result-err-bg: #fef2f2;
+      --result-err-border: #dc2626;
+      --result-err-text: #991b1b;
+      --ime-echo: #047857;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-host-theme="light"]) {
+        --bg: var(--host-bg, #0f172a);
+        --card: var(--host-surface, #1e293b);
+        --well: var(--host-well, #020617);
+        --border: var(--host-border, #334155);
+        --text: var(--host-text, #f8fafc);
+        --muted: var(--host-text-muted, #94a3b8);
+        --primary: var(--host-primary, #818cf8);
+        --on-primary: var(--host-on-primary, #1e1b4b);
+        --pill-bg: var(--host-primary-container, #312e81);
+        --pill-text: var(--host-on-primary-container, #e0e7ff);
+        --heading-accent: var(--host-primary, #a5b4fc);
+        --secondary-btn-bg: #334155;
+        --secondary-btn-text: #f8fafc;
+        --warn-btn-bg: #b45309;
+        --danger-btn-bg: #dc2626;
+        --ok-btn-bg: #047857;
+        --pill-ok-bg: #064e3b;
+        --pill-ok-text: #a7f3d0;
+        --pill-bad-bg: #7f1d1d;
+        --pill-bad-text: #fecaca;
+        --result-ok-bg: #052e16;
+        --result-ok-border: #10b981;
+        --result-ok-text: #a7f3d0;
+        --result-err-bg: #450a0a;
+        --result-err-border: #ef4444;
+        --result-err-text: #fecaca;
+        --ime-echo: #6ee7b7;
+      }
+    }
+    :root[data-host-theme="dark"] {
+      --bg: var(--host-bg, #0f172a);
+      --card: var(--host-surface, #1e293b);
+      --well: var(--host-well, #020617);
+      --border: var(--host-border, #334155);
+      --text: var(--host-text, #f8fafc);
+      --muted: var(--host-text-muted, #94a3b8);
+      --primary: var(--host-primary, #818cf8);
+      --on-primary: var(--host-on-primary, #1e1b4b);
+      --pill-bg: var(--host-primary-container, #312e81);
+      --pill-text: var(--host-on-primary-container, #e0e7ff);
+      --heading-accent: var(--host-primary, #a5b4fc);
+      --secondary-btn-bg: #334155;
+      --secondary-btn-text: #f8fafc;
+      --warn-btn-bg: #b45309;
+      --danger-btn-bg: #dc2626;
+      --ok-btn-bg: #047857;
+      --pill-ok-bg: #064e3b;
+      --pill-ok-text: #a7f3d0;
+      --pill-bad-bg: #7f1d1d;
+      --pill-bad-text: #fecaca;
+      --result-ok-bg: #052e16;
+      --result-ok-border: #10b981;
+      --result-ok-text: #a7f3d0;
+      --result-err-bg: #450a0a;
+      --result-err-border: #ef4444;
+      --result-err-text: #fecaca;
+      --ime-echo: #6ee7b7;
     }
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      padding: 16px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
+    }
+    body {
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       line-height: 1.45;
     }
     h1 {
@@ -33,12 +114,19 @@
     h2 {
       margin: 0 0 8px;
       font-size: 15px;
-      color: #c7d2fe;
+      color: var(--heading-accent);
     }
     p.desc {
       margin: 0 0 12px;
       font-size: 13px;
       color: var(--muted);
+    }
+    code {
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--well);
+      color: var(--text);
+      font-size: 0.92em;
     }
     .meta-bar {
       display: flex;
@@ -52,12 +140,12 @@
       border-radius: 999px;
       font-size: 11px;
       font-weight: 600;
-      background: #312e81;
-      color: #e0e7ff;
+      background: var(--pill-bg);
+      color: var(--pill-text);
       word-break: break-all;
     }
-    .pill.ok { background: #064e3b; color: #a7f3d0; }
-    .pill.bad { background: #7f1d1d; color: #fecaca; }
+    .pill.ok { background: var(--pill-ok-bg); color: var(--pill-ok-text); }
+    .pill.bad { background: var(--pill-bad-bg); color: var(--pill-bad-text); }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -82,15 +170,15 @@
       padding: 10px 12px;
       font-size: 13px;
       font-weight: 600;
-      color: #ffffff;
+      color: var(--on-primary);
       background: var(--primary);
       cursor: pointer;
     }
     button:active { opacity: 0.85; }
-    button.warn { background: #b45309; }
-    button.danger { background: var(--danger); }
-    button.secondary { background: #475569; }
-    button.ok { background: #059669; }
+    button.warn { background: var(--warn-btn-bg); color: #ffffff; }
+    button.danger { background: var(--danger-btn-bg); color: #ffffff; }
+    button.secondary { background: var(--secondary-btn-bg); color: var(--secondary-btn-text); }
+    button.ok { background: var(--ok-btn-bg); color: #ffffff; }
     label {
       display: block;
       font-size: 12px;
@@ -102,8 +190,8 @@
       padding: 10px 12px;
       margin-bottom: 10px;
       border-radius: 8px;
-      border: 1px solid #475569;
-      background: #0f172a;
+      border: 1px solid var(--border);
+      background: var(--well);
       color: var(--text);
       font-size: 14px;
     }
@@ -113,17 +201,17 @@
       height: auto;
       display: block;
       border-radius: 8px;
-      border: 1px solid #475569;
+      border: 1px solid var(--border);
       margin-bottom: 10px;
       background: #020617;
     }
     pre#log {
       margin: 0;
       padding: 10px;
-      background: #020617;
-      border: 1px solid #334155;
+      background: var(--well);
+      border: 1px solid var(--border);
       border-radius: 8px;
-      color: #cbd5e1;
+      color: var(--text);
       font-size: 11px;
       max-height: 200px;
       overflow: auto;
@@ -132,21 +220,29 @@
     }
     .ime-echo {
       font-size: 12px;
-      color: #a7f3d0;
+      color: var(--ime-echo);
       margin-top: 4px;
     }
     .result-box {
       margin-top: 10px;
       padding: 10px;
       border-radius: 8px;
-      background: #020617;
-      border: 1px solid #334155;
+      background: var(--well);
+      border: 1px solid var(--border);
       font-size: 12px;
-      color: #e2e8f0;
+      color: var(--text);
       word-break: break-word;
     }
-    .result-box.ok { border-color: var(--ok); color: #a7f3d0; }
-    .result-box.err { border-color: var(--danger); color: #fecaca; }
+    .result-box.ok {
+      background: var(--result-ok-bg);
+      border-color: var(--result-ok-border);
+      color: var(--result-ok-text);
+    }
+    .result-box.err {
+      background: var(--result-err-bg);
+      border-color: var(--result-err-border);
+      color: var(--result-err-text);
+    }
   </style>
 </head>
 <body>
