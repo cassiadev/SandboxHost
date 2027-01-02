@@ -54,7 +54,7 @@
   - 번들 SHA-256 해시 및 서명 검증, 로컬 버전 캐시·롤백 정책 도입
 - [ ] **웹 미니앱 CSP 엄격화 & 호스트 테마 스타일 주입 고도화**
   - 서드파티 웹 미니앱 확장 시 `Content-Security-Policy`에서 `'unsafe-inline'` 제거 검토 (인라인 스크립트·스타일 분리 또는 nonce 도입)
-  - `WebThemeSync`의 `document_start` 동적 `<style>` 삽입(`<html>` 직계 삽입 및 `'unsafe-inline'` 의존)을 `WebViewAssetLoader` 가상 스타일시트 서빙 또는 `document.adoptedStyleSheets` 기반으로 전환
+  - `WebThemeSync`의 `document_start` 동적 `<style>` 삽입(`<html>` 직계 삽입 및 `'unsafe-inline'` 의존)을 `WebViewAssetLoader` 가상 스타일시트 서빙 우선 검토(또는 캐스케이드 역전 방지를 위해 `:where(html)` 특이도 0과 결합한 `document.adoptedStyleSheets`) 기반으로 전환
 
 ---
 

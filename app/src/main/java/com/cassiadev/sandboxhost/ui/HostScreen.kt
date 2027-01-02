@@ -122,9 +122,10 @@ fun HostScreen(
 
     // Pre-warm Chromium WebView on a background thread right after the first launcher frame
     // so tapping the first web mini-app does not stall Compose animations on the Main Thread.
-    LaunchedEffect(context) {
+    val appContext = context.applicationContext
+    LaunchedEffect(appContext) {
         withFrameNanos {}
-        WebViewRuntimeWarmer.warmUp(context.applicationContext)
+        WebViewRuntimeWarmer.warmUp(appContext)
     }
 
     val fallbackWebAppId = remember(uiState.availableApps) {

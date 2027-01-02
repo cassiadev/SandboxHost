@@ -11,15 +11,16 @@ class WebViewWarmupCoordinatorTest {
     fun ensureStartedLaunchesOnlyOnceAndMarksReadyOnCallback() {
         var launchCount = 0
         var completeCallback: (() -> Unit)? = null
+        val coordinator = WebViewWarmupCoordinator()
 
-        val coordinator = WebViewWarmupCoordinator { onComplete ->
+        assertFalse(coordinator.isReady)
+        coordinator.ensureStarted { onComplete ->
             launchCount += 1
             completeCallback = onComplete
         }
-
-        assertFalse(coordinator.isReady)
-        coordinator.ensureStarted()
-        coordinator.ensureStarted()
+        coordinator.ensureStarted {
+            launchCount += 1
+        }
         assertEquals(1, launchCount)
         assertFalse(coordinator.isReady)
 
@@ -30,13 +31,16 @@ class WebViewWarmupCoordinatorTest {
     @Test
     fun synchronousCompletionMarksReadyImmediately() {
         var launchCount = 0
-        val coordinator = WebViewWarmupCoordinator { onComplete ->
+        val coordinator = WebViewWarmupCoordinator()
+
+        coordinator.ensureStarted { onComplete ->
             launchCount += 1
             onComplete()
         }
-
-        coordinator.ensureStarted()
-        coordinator.ensureStarted()
+        coordinator.ensureStarted { onComplete ->
+            launchCount += 1
+            onComplete()
+        }
 
         assertEquals(1, launchCount)
         assertTrue(coordinator.isReady)
@@ -44,11 +48,12 @@ class WebViewWarmupCoordinatorTest {
 
     @Test
     fun synchronousExceptionMarksReadyWithoutPropagating() {
-        val coordinator = WebViewWarmupCoordinator {
+        val coordinator = WebViewWarmupCoordinator()
+
+        coordinator.ensureStarted {
             throw IllegalStateException("Unsupported OEM WebView")
         }
 
-        coordinator.ensureStarted()
         assertTrue(coordinator.isReady)
     }
 }
