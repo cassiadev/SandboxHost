@@ -1,6 +1,7 @@
 package com.cassiadev.sandboxhost.runtime.web
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,12 +68,13 @@ class WebThemeSyncTest {
         val script = WebThemeSync.buildDocumentStartScript(darkPalette)
 
         assertTrue(script.contains("""var t="dark";"""))
-        assertTrue(script.contains("""var bg="#0f172a";"""))
         assertTrue(script.contains("""r.setAttribute("data-host-theme",t);"""))
         assertTrue(script.contains("""r.style.colorScheme=t;"""))
-        assertTrue(script.contains("""r.style.backgroundColor=bg;"""))
         assertTrue(script.contains("""["--host-bg","#0f172a"]"""))
         assertTrue(script.contains("""["--host-primary","#818cf8"]"""))
+        assertTrue(script.contains("""document.getElementById("${WebThemeSync.BASE_THEME_STYLE_ID}")"""))
+        assertTrue(script.contains("""html{background-color:var(--host-bg);}"""))
+        assertFalse(script.contains("r.style.backgroundColor="))
         assertTrue(script.contains("MutationObserver"))
     }
 
@@ -81,6 +83,6 @@ class WebThemeSyncTest {
         val script = WebThemeSync.buildDocumentStartScript(lightPalette)
 
         assertTrue(script.contains("""var t="light";"""))
-        assertTrue(script.contains("""var bg="#f8fafc";"""))
+        assertTrue(script.contains("""["--host-bg","#f8fafc"]"""))
     }
 }

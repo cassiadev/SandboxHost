@@ -59,6 +59,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -522,6 +524,19 @@ private fun RuntimeCartridgeHost(
                 // Instant opaque cover matches WebView & HTML background pixel-for-pixel.
                 // Appears immediately before WebView creation and fades out over 220ms once the
                 // first visual frame is committed by Chromium.
+                val coverTouchBlocker = if (shouldShowCover) {
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+
                 AnimatedVisibility(
                     visible = shouldShowCover,
                     enter = EnterTransition.None,
@@ -534,6 +549,7 @@ private fun RuntimeCartridgeHost(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(hostBackgroundColor)
+                            .then(coverTouchBlocker)
                             .testTag(HostScreenTestTags.RUNTIME_LOADING_COVER),
                     ) {
                         LinearProgressIndicator(

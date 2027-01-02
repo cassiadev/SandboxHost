@@ -43,6 +43,7 @@ class WebRuntimeController(
     private var webViewClient: SandboxWebViewClient? = null
     private var webChromeClient: SandboxWebChromeClient? = null
     private var themeScriptHandler: ScriptHandler? = null
+    private var documentStartScriptRegistered: Boolean = false
     private var appliedThemePalette: HostWebThemePalette? = null
     @Volatile
     private var disposed: Boolean = false
@@ -119,6 +120,9 @@ class WebRuntimeController(
                     messageBridge.clearPendingReplies()
                     onRuntimeTerminated(reason)
                 }
+            },
+            onAllowedPageLoaded = { loadedView ->
+                applyFallbackThemeScriptIfNeeded(loadedView)
             },
         )
         val chromeClient = SandboxWebChromeClient(
@@ -206,6 +210,7 @@ class WebRuntimeController(
         webViewClient = null
         webChromeClient = null
         themeScriptHandler = null
+        documentStartScriptRegistered = false
         appliedThemePalette = null
 
         activeClient?.dispose()
@@ -271,24 +276,43 @@ class WebRuntimeController(
         target.setBackgroundColor(palette.opaqueBackgroundArgb)
 
         val script = WebThemeSync.buildDocumentStartScript(palette)
+        var registered = false
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
                 themeScriptHandler?.remove()
             } catch (_: Throwable) {
                 // Best-effort removal of previous document-start theme script.
             }
-            themeScriptHandler = WebViewCompat.addDocumentStartJavaScript(
-                target,
-                script,
-                setOf(SandboxPolicy.allowedOrigin(manifest.appId)),
-            )
-        }
-        if (evaluateImmediately) {
+            themeScriptHandler = null
             try {
-                target.evaluateJavascript(script, null)
+                themeScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                    target,
+                    script,
+                    setOf(SandboxPolicy.allowedOrigin(manifest.appId)),
+                )
+                registered = true
             } catch (_: Throwable) {
-                // Best-effort live theme sync when host palette changes while mounted.
+                themeScriptHandler = null
             }
+        }
+        documentStartScriptRegistered = registered
+
+        if (evaluateImmediately) {
+            evaluateThemeScriptSafely(target, script)
+        }
+    }
+
+    private fun applyFallbackThemeScriptIfNeeded(target: WebView) {
+        if (disposed || rendererDead || documentStartScriptRegistered) return
+        val palette = appliedThemePalette ?: return
+        evaluateThemeScriptSafely(target, WebThemeSync.buildDocumentStartScript(palette))
+    }
+
+    private fun evaluateThemeScriptSafely(target: WebView, script: String) {
+        try {
+            target.evaluateJavascript(script, null)
+        } catch (_: Throwable) {
+            // Best-effort theme sync when host palette changes or DOCUMENT_START_SCRIPT is unavailable.
         }
     }
 }

@@ -35,12 +35,13 @@ data class HostWebThemePalette(
 
 /**
  * Builds an origin-locked `document_start` script that applies the host's active theme tokens
- * (`data-host-theme`, `colorScheme`, root `backgroundColor`, and `--host-*` CSS custom properties)
- * to `document.documentElement` before the first paint.
+ * (`data-host-theme`, `colorScheme`, `--host-*` CSS custom properties, and a low-priority base
+ * stylesheet for `html` background) to `document.documentElement` before the first paint.
  */
 internal object WebThemeSync {
 
     const val HOST_THEME_ATTRIBUTE = "data-host-theme"
+    const val BASE_THEME_STYLE_ID = "__sandboxhost_theme_base__"
     const val CSS_VAR_BG = "--host-bg"
     const val CSS_VAR_SURFACE = "--host-surface"
     const val CSS_VAR_WELL = "--host-well"
@@ -72,25 +73,35 @@ internal object WebThemeSync {
 
     fun buildDocumentStartScript(palette: HostWebThemePalette): String {
         val themeToken = palette.themeModeToken
-        val bgHex = argbToOpaqueCssHex(palette.opaqueBackgroundArgb)
         val varsEntries = buildCssVariables(palette).entries.joinToString(",") { (name, value) ->
             "[\"$name\",\"$value\"]"
         }
 
         // Only serialized from fixed enums/constants and bit-masked 24-bit hex colors.
+        // Uses a prepended base <style> instead of an inline html backgroundColor so author CSS
+        // in mini-apps can override html background cleanly when custom branding is desired.
         return """
             (function(){
               var t="$themeToken";
-              var bg="$bgHex";
               var vars=[$varsEntries];
+              function ensureBaseStyle(r){
+                try{
+                  if(document.getElementById("$BASE_THEME_STYLE_ID"))return;
+                  var s=document.createElement("style");
+                  s.id="$BASE_THEME_STYLE_ID";
+                  s.textContent="html{background-color:var($CSS_VAR_BG);}";
+                  var host=document.head||r;
+                  host.insertBefore(s,host.firstChild);
+                }catch(_){}
+              }
               function apply(r){
                 if(!r)return false;
                 r.setAttribute("$HOST_THEME_ATTRIBUTE",t);
                 r.style.colorScheme=t;
-                r.style.backgroundColor=bg;
                 for(var i=0;i<vars.length;i++){
                   r.style.setProperty(vars[i][0],vars[i][1]);
                 }
+                ensureBaseStyle(r);
                 return true;
               }
               if(!apply(document.documentElement)){
