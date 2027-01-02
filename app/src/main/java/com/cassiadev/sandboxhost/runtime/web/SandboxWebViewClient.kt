@@ -37,9 +37,15 @@ class SandboxWebViewClient(
 ) : WebViewClient() {
 
     private val callbackToken = Any()
+    private val readyTimeoutToken = Any()
 
     @Volatile
     private var disposed: Boolean = false
+
+    @Volatile
+    private var readyDelivered: Boolean = false
+
+    private var visualCommitRequested: Boolean = false
 
     private val assetLoader: WebViewAssetLoader = WebViewAssetLoader.Builder()
         .setDomain(SandboxPolicy.allowedHost(manifest.appId))
@@ -117,9 +123,21 @@ class SandboxWebViewClient(
 
     override fun onPageFinished(view: WebView, url: String?) {
         super.onPageFinished(view, url)
+        if (disposed || readyDelivered || visualCommitRequested) return
         if (url != null && SandboxPolicy.isAllowedRequestUrl(manifest.appId, url)) {
-            postToMain { onRuntimeReady(manifest.appId) }
+            visualCommitRequested = true
+            requestVisualStateCommit(view)
         }
+    }
+
+    fun startInitialLoadWatchdog() {
+        if (disposed || readyDelivered) return
+        mainHandler.removeCallbacksAndMessages(readyTimeoutToken)
+        mainHandler.postAtTime(
+            { deliverRuntimeReadyOnce() },
+            readyTimeoutToken,
+            SystemClock.uptimeMillis() + READY_HARD_TIMEOUT_MS,
+        )
     }
 
     override fun onRenderProcessGone(
@@ -145,6 +163,45 @@ class SandboxWebViewClient(
     fun dispose() {
         disposed = true
         mainHandler.removeCallbacksAndMessages(callbackToken)
+        mainHandler.removeCallbacksAndMessages(readyTimeoutToken)
+    }
+
+    private fun requestVisualStateCommit(view: WebView) {
+        if (disposed || readyDelivered) return
+        try {
+            view.postVisualStateCallback(
+                INITIAL_VISUAL_STATE_REQUEST_ID,
+                object : WebView.VisualStateCallback() {
+                    override fun onComplete(completedRequestId: Long) {
+                        if (completedRequestId == INITIAL_VISUAL_STATE_REQUEST_ID) {
+                            postToMain { notifyVisualReadyAfterFrame(view) }
+                        }
+                    }
+                },
+            )
+        } catch (_: Throwable) {
+            notifyVisualReadyAfterFrame(view)
+        }
+    }
+
+    private fun notifyVisualReadyAfterFrame(view: WebView) {
+        if (disposed || readyDelivered) return
+        if (view.isAttachedToWindow) {
+            view.postOnAnimation {
+                deliverRuntimeReadyOnce()
+            }
+        } else {
+            postToMain {
+                deliverRuntimeReadyOnce()
+            }
+        }
+    }
+
+    private fun deliverRuntimeReadyOnce() {
+        if (disposed || readyDelivered) return
+        readyDelivered = true
+        mainHandler.removeCallbacksAndMessages(readyTimeoutToken)
+        onRuntimeReady(manifest.appId)
     }
 
     private fun assetExists(assetPath: String): Boolean {
@@ -206,6 +263,9 @@ class SandboxWebViewClient(
     }
 
     companion object {
+        private const val INITIAL_VISUAL_STATE_REQUEST_ID = 1L
+        private const val READY_HARD_TIMEOUT_MS = 1_500L
+
         fun forbiddenResponse(): WebResourceResponse = WebResourceResponse(
             "text/plain",
             "UTF-8",
