@@ -2,6 +2,12 @@ package com.cassiadev.sandboxhost.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,13 +52,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cassiadev.sandboxhost.contract.HostEffect
 import com.cassiadev.sandboxhost.contract.HostIntent
@@ -63,12 +76,17 @@ import com.cassiadev.sandboxhost.model.RuntimeType
 import com.cassiadev.sandboxhost.model.SecurityBlockCategory
 import com.cassiadev.sandboxhost.presentation.HostViewModel
 import com.cassiadev.sandboxhost.runtime.MiniAppRuntimeHost
+import com.cassiadev.sandboxhost.runtime.web.HostWebThemePalette
 import com.cassiadev.sandboxhost.runtime.web.WebRuntimeContainer
+import com.cassiadev.sandboxhost.ui.theme.LocalSandboxDarkTheme
+
+private const val RUNTIME_COVER_FADE_OUT_MS = 220
 
 internal object HostScreenTestTags {
     const val TOP_HOME_TITLE = "top_home_title"
     const val TOP_PHASE_BADGE = "top_phase_badge"
     const val TOP_BLOCKED_BADGE = "top_blocked_badge"
+    const val RUNTIME_LOADING_COVER = "runtime_loading_cover"
     const val CRASH_RECOVER_BUTTON = "crash_recover_button"
     const val UNSUPPORTED_SWITCH_WEB_BUTTON = "unsupported_switch_web_button"
     fun topAppChip(appId: String): String = "top_app_chip_$appId"
@@ -170,20 +188,30 @@ fun HostScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(horizontalSystemInsets),
         ) {
-            HostTopControlBar(
-                uiState = uiState,
-                onSelectApp = { appId -> viewModel.onIntent(HostIntent.LaunchApp(appId)) },
-                onReturnHome = { viewModel.onIntent(HostIntent.CloseMiniApp) },
-                onOpenBlockedInspector = { showBlockedEventsDialog = true },
-            )
+            // Dedicated RenderNode + higher zIndex prevents Android 16 Vulkan WebViewFunctor
+            // draws from clearing/blanking the top bar during WebView mount and switch.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .zIndex(2f)
+                    .graphicsLayer {},
+            ) {
+                HostTopControlBar(
+                    uiState = uiState,
+                    onSelectApp = { appId -> viewModel.onIntent(HostIntent.LaunchApp(appId)) },
+                    onReturnHome = { viewModel.onIntent(HostIntent.CloseMiniApp) },
+                    onOpenBlockedInspector = { showBlockedEventsDialog = true },
+                )
 
-            HorizontalDivider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .windowInsetsPadding(bottomRuntimeInsets),
+                    .windowInsetsPadding(bottomRuntimeInsets)
+                    .clipToBounds(),
             ) {
                 when (val phase = uiState.phase) {
                     MiniAppPhase.Idle -> {
@@ -271,7 +299,7 @@ private fun HostTopControlBar(
     val canReturnHome = uiState.phase != MiniAppPhase.Idle
 
     Surface(
-        tonalElevation = 2.dp,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -446,31 +474,89 @@ private fun RuntimeCartridgeHost(
 ) {
     when (manifest.runtimeType) {
         RuntimeType.WEB_HTML -> {
-            // Tracks per-composition WebView page load so rotation reloads still show progress.
+            val isDarkTheme = LocalSandboxDarkTheme.current
+            val colorScheme = MaterialTheme.colorScheme
+            val hostThemePalette = remember(isDarkTheme, colorScheme) {
+                colorScheme.toHostWebThemePalette(isDark = isDarkTheme)
+            }
+            val hostBackgroundColor = Color(hostThemePalette.opaqueBackgroundArgb)
+            // Tracks per-composition WebView visual commit so rotation reloads keep the opaque cover.
+            var allowWebViewMount by remember(manifest.appId, mountGeneration) { mutableStateOf(false) }
             var isViewLoaded by remember(manifest.appId, mountGeneration) { mutableStateOf(false) }
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                WebRuntimeContainer(
-                    manifest = manifest,
-                    remountGeneration = mountGeneration,
-                    onRuntimeHostAttached = onRuntimeHostAttached,
-                    onRuntimeHostDetached = onRuntimeHostDetached,
-                    onRuntimeReady = { appId ->
-                        isViewLoaded = true
-                        onRuntimeReady(appId)
-                    },
-                    onSecurityEventBlocked = onSecurityEventBlocked,
-                    onCapabilityRequested = onCapabilityRequested,
-                    onRuntimeTerminated = onRuntimeTerminated,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            // Present the opaque loading cover for a frame BEFORE WebView(context) runs so
+            // first-time Chromium initialization (~350ms on Main Thread) never freezes the previous screen.
+            LaunchedEffect(manifest.appId, mountGeneration) {
+                withFrameNanos {}
+                withFrameNanos {}
+                allowWebViewMount = true
+            }
 
-                if (isLoading || !isViewLoaded) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.TopCenter),
+            val shouldShowCover = isLoading || !isViewLoaded
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(hostBackgroundColor),
+            ) {
+                if (allowWebViewMount) {
+                    WebRuntimeContainer(
+                        manifest = manifest,
+                        remountGeneration = mountGeneration,
+                        themePalette = hostThemePalette,
+                        onRuntimeHostAttached = onRuntimeHostAttached,
+                        onRuntimeHostDetached = onRuntimeHostDetached,
+                        onRuntimeReady = { appId ->
+                            if (appId == manifest.appId) {
+                                isViewLoaded = true
+                            }
+                            onRuntimeReady(appId)
+                        },
+                        onSecurityEventBlocked = onSecurityEventBlocked,
+                        onCapabilityRequested = onCapabilityRequested,
+                        onRuntimeTerminated = onRuntimeTerminated,
+                        modifier = Modifier.fillMaxSize(),
                     )
+                }
+
+                // Instant opaque cover matches WebView & HTML background pixel-for-pixel.
+                // Appears immediately before WebView creation and fades out over 220ms once the
+                // first visual frame is committed by Chromium.
+                AnimatedVisibility(
+                    visible = shouldShowCover,
+                    enter = EnterTransition.None,
+                    exit = fadeOut(animationSpec = tween(durationMillis = RUNTIME_COVER_FADE_OUT_MS)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(hostBackgroundColor)
+                            .testTag(HostScreenTestTags.RUNTIME_LOADING_COVER),
+                    ) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter),
+                        )
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.5.dp,
+                            )
+                            Text(
+                                text = "${manifest.title} 준비 중...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -482,6 +568,24 @@ private fun RuntimeCartridgeHost(
             )
         }
     }
+}
+
+private fun ColorScheme.toHostWebThemePalette(isDark: Boolean): HostWebThemePalette {
+    val cardSurface = if (isDark) surfaceContainer else surfaceContainerLowest
+    val wellSurface = if (isDark) surfaceContainerLowest else surfaceContainer
+    return HostWebThemePalette(
+        isDark = isDark,
+        backgroundArgb = background.toArgb(),
+        surfaceArgb = cardSurface.toArgb(),
+        wellSurfaceArgb = wellSurface.toArgb(),
+        borderArgb = outlineVariant.toArgb(),
+        textArgb = onBackground.toArgb(),
+        textMutedArgb = onSurfaceVariant.toArgb(),
+        primaryArgb = primary.toArgb(),
+        onPrimaryArgb = onPrimary.toArgb(),
+        primaryContainerArgb = primaryContainer.toArgb(),
+        onPrimaryContainerArgb = onPrimaryContainer.toArgb(),
+    )
 }
 
 @Composable
@@ -508,9 +612,19 @@ private fun IdleLauncherView(
         )
         Spacer(modifier = Modifier.height(4.dp))
 
+        val cardContainerColor = if (LocalSandboxDarkTheme.current) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        }
+
         availableApps.forEach { app ->
             Card(
                 onClick = { onLaunchApp(app.appId) },
+                colors = CardDefaults.cardColors(
+                    containerColor = cardContainerColor,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(HostScreenTestTags.launcherCard(app.appId)),

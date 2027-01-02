@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -18,6 +19,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.cassiadev.sandboxhost.model.MiniAppManifest
 import com.cassiadev.sandboxhost.model.RuntimeTerminationReason
 import com.cassiadev.sandboxhost.model.SecurityBlockCategory
@@ -32,34 +37,50 @@ class WebRuntimeController(
     override val manifest: MiniAppManifest,
 ) : MiniAppRuntimeHost {
 
+    private var containerView: FrameLayout? = null
     private var webView: WebView? = null
     private var bridge: WebMessageBridge? = null
     private var webViewClient: SandboxWebViewClient? = null
     private var webChromeClient: SandboxWebChromeClient? = null
+    private var themeScriptHandler: ScriptHandler? = null
+    private var appliedThemePalette: HostWebThemePalette? = null
     @Volatile
     private var disposed: Boolean = false
     @Volatile
     private var rendererDead: Boolean = false
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun createAndLoadWebView(
+    fun createAndLoadContainer(
         context: Context,
+        themePalette: HostWebThemePalette,
         onRuntimeReady: (appId: String) -> Unit,
         onSecurityEventBlocked: (target: String, category: SecurityBlockCategory) -> Unit,
         onCapabilityRequested: (requestId: String, action: String, payload: String) -> Unit,
         onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
-    ): WebView {
+    ): FrameLayout {
         dispose()
         disposed = false
         rendererDead = false
 
-        val createdWebView = WebView(context).apply {
+        val hostContainer = FrameLayout(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
+            clipChildren = true
+            clipToPadding = true
+            setBackgroundColor(themePalette.opaqueBackgroundArgb)
+        }
+
+        val createdWebView = WebView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            setBackgroundColor(themePalette.opaqueBackgroundArgb)
             configureHardenedSettings(this)
         }
+        hostContainer.addView(createdWebView)
 
         val guardedRuntimeReady: (String) -> Unit = { appId ->
             if (!disposed && !rendererDead) {
@@ -107,13 +128,32 @@ class WebRuntimeController(
         createdWebView.webViewClient = client
         createdWebView.webChromeClient = chromeClient
 
+        containerView = hostContainer
         webView = createdWebView
         bridge = messageBridge
         webViewClient = client
         webChromeClient = chromeClient
 
+        applyThemeToWebView(
+            target = createdWebView,
+            palette = themePalette,
+            evaluateImmediately = false,
+        )
+
+        client.startInitialLoadWatchdog()
         createdWebView.loadUrl(SandboxPolicy.entryUrl(manifest))
-        return createdWebView
+        return hostContainer
+    }
+
+    fun updateTheme(themePalette: HostWebThemePalette) {
+        if (disposed || rendererDead) return
+        if (appliedThemePalette == themePalette) return
+        val activeWebView = webView ?: return
+        applyThemeToWebView(
+            target = activeWebView,
+            palette = themePalette,
+            evaluateImmediately = true,
+        )
     }
 
     fun onHostResume() {
@@ -142,7 +182,15 @@ class WebRuntimeController(
     }
 
     override fun dispose() {
-        if (disposed && webView == null && bridge == null && webViewClient == null && webChromeClient == null) {
+        if (
+            disposed &&
+            containerView == null &&
+            webView == null &&
+            bridge == null &&
+            webViewClient == null &&
+            webChromeClient == null &&
+            themeScriptHandler == null
+        ) {
             return
         }
         disposed = true
@@ -151,14 +199,23 @@ class WebRuntimeController(
         val activeWebView = webView
         val activeClient = webViewClient
         val activeChromeClient = webChromeClient
+        val activeThemeScriptHandler = themeScriptHandler
+        containerView = null
         bridge = null
         webView = null
         webViewClient = null
         webChromeClient = null
+        themeScriptHandler = null
+        appliedThemePalette = null
 
         activeClient?.dispose()
         activeChromeClient?.dispose()
         activeBridge?.detach(activeWebView)
+        try {
+            activeThemeScriptHandler?.remove()
+        } catch (_: Throwable) {
+            // Best-effort script cleanup.
+        }
 
         if (activeWebView != null) {
             try {
@@ -192,12 +249,46 @@ class WebRuntimeController(
             builtInZoomControls = false
             displayZoomControls = false
         }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(target.settings, false)
+        }
         // Disable all cookies (not only 3rd-party) because `sandboxhost.local` is not on the PSL;
         // otherwise one mini-app could set `Domain=sandboxhost.local` cookies readable by sibling mini-apps.
         CookieManager.getInstance().apply {
             setAcceptCookie(false)
             setAcceptThirdPartyCookies(target, false)
             removeAllCookies(null)
+        }
+    }
+
+    private fun applyThemeToWebView(
+        target: WebView,
+        palette: HostWebThemePalette,
+        evaluateImmediately: Boolean,
+    ) {
+        appliedThemePalette = palette
+        containerView?.setBackgroundColor(palette.opaqueBackgroundArgb)
+        target.setBackgroundColor(palette.opaqueBackgroundArgb)
+
+        val script = WebThemeSync.buildDocumentStartScript(palette)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                themeScriptHandler?.remove()
+            } catch (_: Throwable) {
+                // Best-effort removal of previous document-start theme script.
+            }
+            themeScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                target,
+                script,
+                setOf(SandboxPolicy.allowedOrigin(manifest.appId)),
+            )
+        }
+        if (evaluateImmediately) {
+            try {
+                target.evaluateJavascript(script, null)
+            } catch (_: Throwable) {
+                // Best-effort live theme sync when host palette changes while mounted.
+            }
         }
     }
 }
@@ -211,6 +302,7 @@ class WebRuntimeController(
 fun WebRuntimeContainer(
     manifest: MiniAppManifest,
     remountGeneration: Int,
+    themePalette: HostWebThemePalette,
     onRuntimeHostAttached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeHostDetached: (MiniAppRuntimeHost) -> Unit,
     onRuntimeReady: (appId: String) -> Unit,
@@ -219,6 +311,7 @@ fun WebRuntimeContainer(
     onRuntimeTerminated: (reason: RuntimeTerminationReason) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val latestThemePalette by rememberUpdatedState(themePalette)
     val latestOnRuntimeHostAttached by rememberUpdatedState(onRuntimeHostAttached)
     val latestOnRuntimeHostDetached by rememberUpdatedState(onRuntimeHostDetached)
     val latestOnRuntimeReady by rememberUpdatedState(onRuntimeReady)
@@ -258,8 +351,9 @@ fun WebRuntimeContainer(
         AndroidView(
             modifier = modifier,
             factory = { context ->
-                controller.createAndLoadWebView(
+                controller.createAndLoadContainer(
                     context = context,
+                    themePalette = latestThemePalette,
                     onRuntimeReady = { appId -> latestOnRuntimeReady(appId) },
                     onSecurityEventBlocked = { target, category ->
                         latestOnSecurityEventBlocked(target, category)
@@ -269,6 +363,9 @@ fun WebRuntimeContainer(
                     },
                     onRuntimeTerminated = { reason -> latestOnRuntimeTerminated(reason) },
                 )
+            },
+            update = {
+                controller.updateTheme(themePalette)
             },
             onRelease = {
                 controller.dispose()
